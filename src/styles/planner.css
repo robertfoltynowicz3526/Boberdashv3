@@ -1,0 +1,74 @@
+.norm-detail { display: block; font-size: 12px; color: #b8cdbb; margin-top: 3px; }
+#calendar-shell .cell-planned-leave { background: #f9d652; box-shadow: 0 0 0 2px #f9d65222; }
+#vacation-section-content { padding: 14px; }
+.leave-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.leave-stats > div, .leave-fold, #leave-dialog section {
+  background: #19291f;
+  border: 1px solid #385440;
+  border-radius: 12px;
+  padding: 14px 18px;
+  color: #c3d5c6;
+}
+.leave-stats > div:first-child { background: #33452a; border-color: #968540; }
+.leave-stats strong { display: block; font-size: 28px; line-height: 1.3; color: #f2f7ed; }
+#vacation-remaining { color: #ffdd49; }
+#sum-urlop #pool-edit { float: right; padding: 0 8px; width: auto; font-size: 20px; }
+.leave-meter { display: flex; height: 7px; background: #101e16; margin: 14px 0 24px; border-radius: 8px; overflow: hidden; }
+#bar-used { background: #76c583; }
+#bar-planned { background: #ffda47; }
+.plan-head, #leave-selection > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.plan-head :is(h2,h3) { margin: 0; }
+.plan-row { display: grid; grid-template-columns: minmax(210px, 1.1fr) 100px minmax(120px, 2fr) 78px 70px; gap: 12px; align-items: center; padding: 10px 12px; border-bottom: 1px solid #385440; overflow-wrap: anywhere; }
+.plan-labels { margin-top: 14px; background: #314835; font-size: 13px; font-weight: 600; border-radius: 7px; }
+#planned-leave-list { padding: 8px 0; }
+.leave-fold { margin-top: 10px; }
+.leave-fold summary, .plan-row summary { cursor: pointer; color: #eff5e9; font-weight: 600; }
+.leave-fold summary::marker, .plan-row summary::marker { color: #ffda47; }
+.leave-fold[open] summary { margin-bottom: 12px; }
+#sum-urlop .plan-row button, #leave-dialog button, #sum-urlop #pool-edit {
+  color: #f0f7ed; background: #304936; border: 1px solid #476549; border-radius: 8px; font-size: 14px;
+  min-height: 32px; width: auto; padding: 6px 10px; cursor: pointer;
+}
+#sum-urlop .plan-row > button:last-child { background: transparent; color: #ffb8ac; border-color: #925b53; }
+#leave-dialog {
+  box-sizing: border-box; margin: auto; width: min(800px, 95vw); max-height: 94dvh;
+  background: #213528; color: #f2f7ed; border: 1px solid #49634b; border-radius: 18px; padding: 22px;
+  box-shadow: 0 24px 80px #0007; overflow: auto;
+}
+#leave-dialog::backdrop { background: #06120dc7; backdrop-filter: blur(3px); }
+#leave-dialog fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+#leave-dialog [hidden], #pool-editor[hidden] { display: none !important; }
+.leave-modes { display: flex; gap: 6px; margin: 16px 0; }
+.leave-columns { display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px; }
+#leave-dialog section { min-width: 0; padding: 14px; }
+#leave-dialog strong { color: #fff; }
+#leave-month { text-transform: capitalize; }
+.leave-week, #leave-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; text-align: center; }
+.leave-week { margin: 14px 0 8px; color: #aec8b1; font-size: 13px; }
+#leave-dialog #leave-grid button { padding: 4px 0; min-height: 36px; border-color: transparent; font-variant-numeric: tabular-nums; }
+#leave-dialog button:disabled { opacity: .46; cursor: default; }
+#leave-dialog #leave-grid button:disabled { background: transparent; }
+#leave-dialog button:hover:enabled, #sum-urlop .plan-row button:hover { filter: brightness(1.2); }
+#leave-dialog button[aria-pressed=true], #sum-urlop #new-plan, #leave-dialog #planned-leave-submit {
+  color: #112116; background: #ffdc49; border-color: #ffdc49; font-weight: 700;
+}
+#sum-urlop #new-plan, #leave-dialog #planned-leave-submit { width: auto; border-radius: 8px; padding: 10px 16px; }
+#leave-selection { height: 194px; overflow: auto; margin: 8px 0; }
+#leave-selection > div { padding: 4px 0; font-size: 14px; border-bottom: 1px solid #344838; }
+#leave-selection button:first-child { margin-left: auto; }
+#leave-dialog input { display: block; width: 100%; margin-top: 4px; box-sizing: border-box; }
+#leave-warning { color: #ffc397; margin: 14px 0; max-height: 75px; overflow: auto; }
+#leave-after, #leave-hint { display: block; color: #b8d1b9; margin-top: 6px; font-size: 13px; }
+@media (max-width: 940px) {
+  .leave-stats { grid-template-columns: repeat(2, 1fr); }
+  .plan-row { grid-template-columns: 1fr auto; }
+  .plan-row > span { grid-column: 1 / -1; }
+  .plan-labels { display: none; }
+}
+@media (max-width: 700px) {
+  .leave-columns { grid-template-columns: 1fr; }
+  #leave-selection { height: 100px; }
+}
+#sum-urlop:not(.is-collapsed) #vacation-collapsed-summary { display: none; }
+#sum-urlop .plan-row strong { color: #e4efdf; }
+#calendar-shell .fc-daygrid-day .cell-planned-leave { right: 34px; top: 9px; z-index: 4; pointer-events: none; background: #f9d652; }

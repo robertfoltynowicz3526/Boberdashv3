@@ -1,3 +1,8 @@
+import { absorption, annualAbsorption, dateKey, monthNorm, quarterlyBonus } from './calendar/workCalendar.js';
+import { dayLinks, linkId, manualDrive } from './calendar/entries.js';
+import { amount as parseLeaveAmount, planConflicts, yearPlans, balance, checklistDays, checklistStart, countBusinessDaysInclusive, leaveLedger, missingDay, overduePlans } from './calendar/leave.js';
+import { mountPlanner } from './calendar/planner.js';
+import './styles/planner.css';
 import { db, auth } from './firebase-config.js';
 import { collection, query, orderBy, onSnapshot, doc, deleteDoc, updateDoc, getDoc, runTransaction, addDoc, setDoc, where, getDocs, serverTimestamp, startAt, endBefore, limit, deleteField, writeBatch } from "firebase/firestore";
 import Papa from 'papaparse';
@@ -15,7 +20,7 @@ import { exportYearlyOrdersCsv, exportYearlyPdf, exportYearlySummaryCsv } from '
 import { createNotesDataLayer, mapNoteDoc, NOTE_LINK_TYPES } from './notes/notesData.js';
 import { buildNotesViewModel, buildNoteOrderOptionsModel, filterNoteOrderOptions } from './notes/notesAggregation.js';
 import { buildNoteTxt, renderNotesListView } from './notes/notesRender.js';
-import { aggregateTimeStats, buildRecentActiveOrders } from './dashboard/pulpitAggregation.js';
+import { unbilledOrders, aggregateTimeStats, buildRecentActiveOrders } from './dashboard/pulpitAggregation.js';
 import { renderTimeStats } from './dashboard/timeStatsRender.js';
 import { renderInvoiceHoursChart } from './components/invoiceHoursChart.js';
 import { normalizeDateOnly } from './orders/orderDates.js';
@@ -53,7 +58,6 @@ import { initWarehouseCustomSelects } from './warehouse/customSelect.js';
 import { formatMoney } from './utils/moneyPrivacy.js';
 import {
     buildInvoiceStatsByMonth,
-    normalizeMonthKey,
     normalizeOrderForBilling,
     resolveOrderSettlementMonth,
     resolveOrderBillingMonth,
@@ -64,7 +68,7 @@ import {
 } from './orders/invoiceStats.js';
 
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
-const MIN_DATE = '2026-01-01';
+
 const normalizeDayKey = (value, context = '') => {
     if (!value) return null;
     let key = null;
@@ -109,7 +113,7 @@ const normalizeHalfDayValue = (value, { min = 0, fallback = 0 } = {}) => {
 const formatDaysValue = (value) => {
     const normalized = normalizeHalfDayValue(value, { min: 0, fallback: 0 });
     if (normalized === 1) return '1 dzień';
-    return `${normalized.toFixed((normalized % 1) === 0 ? 0 : 1)} dni`;
+    return `${normalized.toLocaleString('pl-PL')} dni`;
 };
 
 const setDecorations = (decorations) => {
@@ -132,22 +136,13 @@ function initializeApp() {
     // ZASADA: 3 warstwy i żadnych skrótów → DATA → AGREGACJA → RENDER.
     // --- STAŁE I ZMIENNE GLOBALNE ---
     const MACHINE_TYPE_OPTIONS = ['Traktor', 'Kombajn', 'Prasa', 'Sieczkarnia', 'Opryskiwacz', 'Agregat', 'Beczka', 'Przyczepa', 'Inna'];
-    const fhOf = (event) => {
-        const evType = event?.extendedProps?.type || event?.extendedProps?.typ;
-        const isLeave = typeof evType === 'string' && evType.startsWith('LEAVE');
-        const props = event?.extendedProps || {};
-        const billed = props.fh ?? props.billedHours ?? props.fakturowane ?? props.billH ?? 0;
-        return isLeave ? 0 : (Number(billed) || 0);
-    };
     function ymNow() {
         const d = new Date();
         return { y: d.getFullYear(), m: d.getMonth() + 1 };
     }
     const SELECTED_YEAR_STORAGE_KEY = 'summarySelectedYear';
     const SUMMARY_OPEN_YEARS_STORAGE_KEY = 'summaryOpenYears';
-    const VACATION_TAB_STORAGE_KEY = 'vacationTab';
-    const BILLING_MONTH_MIGRATION_KEY = 'migrationBillingMonthFromCompletionDate.v1';
-    const ORDER_DEDUP_MIGRATION_KEY = 'ordersDedupByRootId.v1';
+
     const CALENDAR_VIEW_STORAGE_KEY = 'lastView';
     const CALENDAR_VIEW_STORAGE_LEGACY_KEY = 'lastCalendarView';
     const CALENDAR_DATE_STORAGE_KEY = 'lastFocusedDate';
@@ -228,19 +223,6 @@ function initializeApp() {
         const unique = [...new Set((years || []).map(Number).filter(Number.isFinite))];
         localStorage.setItem(SUMMARY_OPEN_YEARS_STORAGE_KEY, JSON.stringify(unique));
     };
-    const readVacationTabFromStorage = () => {
-        try {
-            return localStorage.getItem(VACATION_TAB_STORAGE_KEY) || 'used';
-        } catch (_) {
-            return 'used';
-        }
-    };
-    const persistVacationTab = (tab) => {
-        try {
-            localStorage.setItem(VACATION_TAB_STORAGE_KEY, tab);
-        } catch (_) { }
-    };
-
     const calendarViewKeyToFc = (viewKey) => {
         switch (viewKey) {
             case 'day':
@@ -319,31 +301,6 @@ function initializeApp() {
         const endKey = `${year + 1}-01-01`;
         return { startKey, endKey };
     };
-    function lastMonths(y, m, n = 3) {
-        const out = [];
-        for (let i = 1; i <= n; i++) {
-            const d = new Date(y, m - 1 - i, 1);
-            out.push({ y: d.getFullYear(), m: d.getMonth() + 1 });
-        }
-        return out;
-    }
-    function getFH(y, m) {
-        const list = (window.ostatnieZestawienieMiesieczne?.miesiace) || [];
-        const rec = list.find(r => (r.rok === y || r.year === y) && ((r.miesiac === m) || (r.month === m) || (r.mm === m)));
-        if (rec && rec.wyfakturowaneGodziny != null) return Number(rec.wyfakturowaneGodziny) || 0;
-        try {
-            if (window.calendar?.getEvents) {
-                const s = new Date(y, m - 1, 1);
-                const e = new Date(y, m, 0, 23, 59, 59, 999);
-                return window.calendar.getEvents().reduce((acc, ev) => {
-                    const st = ev.start;
-                    if (st && st >= s && st <= e) acc += fhOf(ev);
-                    return acc;
-                }, 0);
-            }
-        } catch (_) { }
-        return 0;
-    }
     function ymFromMonthInput() {
         const el = document.getElementById('miesiac-summary');
         if (el && el.value) {
@@ -362,38 +319,8 @@ function initializeApp() {
         return out;
     }
     function getFHfromSummary(y, m) {
-        const list = (window.ostatnieZestawienieMiesieczne?.miesiace) || [];
-        const rec = list.find(r => {
-            let recordYear = Number(r?.rok ?? r?.year);
-            let recordMonth = Number(r?.month ?? r?.mm);
-            if (Number.isNaN(recordYear)) recordYear = null;
-            if (Number.isNaN(recordMonth)) recordMonth = null;
-            const rawMiesiac = r?.miesiac;
-            if (!recordYear || !recordMonth) {
-                if (typeof rawMiesiac === 'string') {
-                    const normalized = rawMiesiac.replace(/[./]/g, '-');
-                    const [yPart, mPart] = normalized.split('-');
-                    if (!recordYear && yPart && yPart.length >= 4) recordYear = Number(yPart);
-                    if (!recordMonth && mPart) recordMonth = Number(mPart);
-                } else if (typeof rawMiesiac === 'number') {
-                    recordMonth = recordMonth ?? Number(rawMiesiac);
-                }
-            }
-            return recordYear === y && recordMonth === m;
-        });
-        if (rec && rec.wyfakturowaneGodziny != null) return Number(rec.wyfakturowaneGodziny) || 0;
-        try {
-            if (window.calendar?.getEvents) {
-                const start = new Date(y, m - 1, 1, 0, 0, 0, 0);
-                const end = new Date(y, m, 0, 23, 59, 59, 999);
-                return window.calendar.getEvents().reduce((s, e) => {
-                    const d = e.start;
-                    if (d && d >= start && d <= end) s += fhOf(e);
-                    return s;
-                }, 0);
-            }
-        } catch (_) { }
-        return 0;
+        const key = makeMonthKey(y, m);
+        return ostatnieZestawienieMiesieczne.miesiace.find(row => row.miesiac === key)?.billed ?? 0;
     }
     function renderFH3M(host, y, m) {
         if (!host) return;
@@ -426,7 +353,7 @@ function initializeApp() {
         SWIETO: 'Święto',
         SZKOLENIE: 'Szkolenie'
     };
-    const DAY_OFF_STATUSES = ['L4', 'URL', 'SWIETO', 'WOLNE', 'SZKOLENIE'];
+
     const QUICK_ACTIONS_CONFIG = [
         { id: 'add-order', label: 'Dodaj zlecenie', icon: '🧾', action: 'open-add-order', route: 'dodaj-zlecenie', note: 'Zlecenia' },
         { id: 'add-entry-today', label: 'Dodaj ewidencję (dziś)', icon: '🗓️', action: 'open-entry-today', route: 'kalendarz-tab', note: 'Ewidencja' },
@@ -440,29 +367,8 @@ function initializeApp() {
         { index: 'ZMYWACZ', nazwa: 'Zmywacz', jestOlejem: false, typProdukt: PRODUCT_TYPE_ZMYWACZ }
     ];
     const NOTES_STORAGE_KEY = 'notesActivityCollapsed';
-    function obliczAbsorpcja(wyfakturowaneGodziny, przepracowaneGodziny) {
-        const billed = Number(wyfakturowaneGodziny || 0);
-        const worked = Number(przepracowaneGodziny || 0);
-        if (billed <= 0 || worked <= 0) return 0;
-        return (billed / worked) * 100;
-    }
-    const ABSORPTION_MONTHLY_BASE_HOURS = 168;
-    function obliczAbsorpcjaDoBazy(wyfakturowaneGodziny, baseHours) {
-        const billed = Number(wyfakturowaneGodziny || 0);
-        const base = Number(baseHours || 0);
-        if (billed <= 0 || base <= 0) return 0;
-        return (billed / base) * 100;
-    }
-    function getElapsedMonthsForYearAbsorption(year, now = new Date()) {
-        const targetYear = Number(year);
-        if (!Number.isFinite(targetYear)) return 0;
-        const currentYear = now.getFullYear();
-        if (targetYear < currentYear) return 12;
-        if (targetYear > currentYear) return 0;
-        return now.getMonth();
-    }
     function fmtPct(x, places = 1) {
-        return `${(Number(x) || 0).toFixed(places)}%`;
+        return `${(Number(x) || 0).toFixed(places).replace('.', ',')}%`;
     }
     const utworzPustyRekordMiesieczny = () => ({
         praca: 0,
@@ -491,13 +397,11 @@ function initializeApp() {
     let selectedYear = initialSelectedYear;
     let selectedYearEntries = [];
     let selectedYearSummary = null;
-    let selectedYearTotals = null;
     let selectedYearNeedsRefresh = true;
     let selectedYearLoadedFor = null;
     let dayEntriesLoaded = false;
     let pendingDayEntries = null;
     let isExportingYearReport = false;
-    let summaryBillingMode = 'calendar';
     let availableSummaryYears = [currentYear];
     let openSummaryYears = new Set();
     window.ostatnieZestawienieMiesieczne = ostatnieZestawienieMiesieczne;
@@ -731,7 +635,8 @@ function initializeApp() {
     let lastLeaveByDay = {};
     let lastNoteByDay = {};
     let plannedLeaveEntries = [];
-    let plannedLeaveEditId = null;
+    let plansLoaded = false;
+    let planVersion = 0;
     let vacationSectionCollapsed = true;
     let l4SectionCollapsed = true;
     let unfinishedDrawerOpen = false;
@@ -1011,24 +916,14 @@ function initializeApp() {
     const vacationCollapsedUsedSpan = document.getElementById('vacation-collapsed-used');
     const vacationCollapsedPlannedSpan = document.getElementById('vacation-collapsed-planned');
     const vacationCollapsedAdjustmentsSpan = document.getElementById('vacation-collapsed-adjustments');
-    const vacationTabs = document.getElementById('vacation-tabs');
     const vacationUsedList = document.getElementById('vacation-used-list');
     const vacationAdjustmentForm = document.getElementById('vacation-adjustment-form');
     const vacationAdjustmentDateInput = document.getElementById('vacation-adjustment-date');
     const vacationAdjustmentDaysInput = document.getElementById('vacation-adjustment-days');
     const vacationAdjustmentNoteInput = document.getElementById('vacation-adjustment-note');
     const vacationAdjustmentsDiv = document.getElementById('vacation-adjustments');
-    const plannedLeaveForm = document.getElementById('planned-leave-form');
-    const plannedLeaveStartInput = document.getElementById('planned-leave-start');
-    const plannedLeaveEndInput = document.getElementById('planned-leave-end');
-    const plannedLeaveTypeSelect = document.getElementById('planned-leave-type');
-    const plannedLeaveNoteInput = document.getElementById('planned-leave-note');
-    const plannedLeaveDaysInput = document.getElementById('planned-leave-days');
-    const plannedLeaveSubmitBtn = document.getElementById('planned-leave-submit');
-    const plannedLeaveCancelBtn = document.getElementById('planned-leave-cancel');
-    const plannedLeaveList = document.getElementById('planned-leave-list');
     const plannedLeaveTotalSpan = document.getElementById('planned-leave-total');
-    const plannedLeaveTotalPanelSpan = document.getElementById('planned-leave-total-panel');
+
     const financeView = document.getElementById('finance-view');
     const modalMagazynLista = document.getElementById('modal-magazyn-lista');
     const partsToRemoveList = document.getElementById('parts-to-remove-list');
@@ -1276,6 +1171,8 @@ function initializeApp() {
 
     const normalizeDayLeaveValue = (value) => {
         const upper = (value ?? '').toString().trim().toUpperCase();
+        if (upper === 'URLOP') return 'URL';
+        if (upper === 'ŚWIĘTO') return 'SWIETO';
         if (!upper) return DAY_LEAVE_NONE;
         return DAY_LEAVE_VALUES.includes(upper) ? upper : DAY_LEAVE_NONE;
     };
@@ -1303,12 +1200,6 @@ function initializeApp() {
         if (!checked) return null;
         const normalized = normalizeDayLeaveValue(checked.value);
         return normalized === DAY_LEAVE_NONE ? null : normalized;
-    };
-
-    const parseLeaveAmount = (value, fallback = 1) => {
-        const amount = Number(value);
-        if (!Number.isFinite(amount) || amount <= 0) return fallback;
-        return amount === 0.5 ? 0.5 : 1;
     };
 
     const setDayLeaveAmountValue = (value = 1) => {
@@ -1388,32 +1279,6 @@ function initializeApp() {
         return days;
     };
 
-    const listDaysInclusive = (start, end) => {
-        const startDate = normalizeAllDayDate(start);
-        const endDate = normalizeAllDayDate(end);
-        if (!startDate || !endDate) return [];
-        const [from, to] = startDate <= endDate ? [startDate, endDate] : [endDate, startDate];
-        const days = [];
-        let cursor = new Date(from.getTime());
-        while (cursor <= to) {
-            days.push(formatDateForStorage(cursor));
-            cursor = addDaysToDate(cursor, 1);
-            if (!cursor) break;
-        }
-        return days;
-    };
-
-    const isWeekendDay = (dayStr) => {
-        const date = toDateSafe(dayStr);
-        if (!date) return false;
-        const day = date.getDay();
-        return day === 0 || day === 6;
-    };
-
-    const isWeekend = (dayStr) => isWeekendDay(dayStr);
-
-    const isOnOrAfterMinDate = (dayKey) => Boolean(dayKey) && dayKey >= MIN_DATE;
-
     const resolveDayStatus = (dayKey) => {
         const direct = leaveByDay.get(dayKey);
         if (direct) return direct;
@@ -1430,99 +1295,20 @@ function initializeApp() {
         return null;
     };
 
-    const getChecklistRange = () => {
-        const view = calendar?.view || window.__fcCalendar?.view;
-        const today = normalizeAllDayDate(new Date());
-        if (!today) return { start: null, end: null };
-        const todayEnd = addDaysToDate(today, 1);
-        const fallbackStart = new Date(today.getFullYear(), today.getMonth(), 1);
-        const viewStart = normalizeAllDayDate(view?.currentStart) || fallbackStart;
-        const viewEnd = normalizeAllDayDate(view?.currentEnd) || todayEnd;
-        const minDate = normalizeAllDayDate(MIN_DATE);
-        const start = minDate && viewStart < minDate ? minDate : viewStart;
-        const end = todayEnd && viewEnd > todayEnd ? todayEnd : viewEnd;
-        return { start, end };
-    };
-
+    const readLeaveAmount = day => dayDocsByDay.get(day)?.leaveAmount;
+    const ledger = (plans = plannedLeaveEntries) => leaveLedger(plans, resolveDayStatus, readLeaveAmount);
     const buildUnfinishedSummary = () => {
-        const { start: checklistStart, end: checklistEnd } = getChecklistRange();
-        const daysInRange = checklistStart && checklistEnd ? listDaysInRange(checklistStart, checklistEnd) : [];
-        const isDayOffStatus = (status) => DAY_OFF_STATUSES.includes(status);
-        const hasAnyActivity = (dayKey) => {
-            const ordersForDay = Array.isArray(ordersByDay.get(dayKey)) ? ordersByDay.get(dayKey) : [];
-            if (ordersForDay.length > 0) return true;
-            const manualTotals = manualByDay.get(dayKey) || {};
-            const manualValue = Number(manualTotals.work || 0)
-                + Number(manualTotals.drive || 0)
-                + Number(manualTotals.billed || 0)
-                + Number(manualTotals.over || 0);
-            if (manualValue !== 0) return true;
-            const dayDoc = dayDocsByDay.get(dayKey);
-            const note = (dayDoc?.notatka || dayDoc?.note || '').toString().trim();
-            return note.length > 0;
-        };
-        const buildDayData = (dayKey) => {
-            const ordersForDay = Array.isArray(ordersByDay.get(dayKey)) ? ordersByDay.get(dayKey) : [];
-            const manualTotals = manualByDay.get(dayKey) || {};
-            const manualValue = Number(manualTotals.work || 0)
-                + Number(manualTotals.drive || 0)
-                + Number(manualTotals.billed || 0)
-                + Number(manualTotals.over || 0);
-            const orderValue = ordersForDay.reduce((acc, entry) => {
-                const work = Number(entry?.work || 0);
-                const drive = Number(entry?.drive || 0);
-                const billed = Number(entry?.billed || 0);
-                const over = Number(entry?.over || 0);
-                return acc + work + drive + billed + over;
-            }, 0);
-            return {
-                dayStr: dayKey,
-                status: resolveDayStatus(dayKey),
-                hasOrders: ordersForDay.length > 0,
-                hasManualValue: manualValue !== 0,
-                hasOrderValue: orderValue !== 0,
-                hasAnyActivity: hasAnyActivity(dayKey),
-            };
-        };
-        const dayData = daysInRange.map(buildDayData);
-        const daysWithoutSummary = dayData.filter((day) => {
-            if (!isOnOrAfterMinDate(day.dayStr)) return false;
-            const eligible = !isWeekend(day.dayStr) || (isWeekend(day.dayStr) && day.hasAnyActivity);
-            if (!eligible) return false;
-            if (isDayOffStatus(day.status)) return false;
-            const hasSummaryData = day.hasManualValue || day.hasOrderValue;
-            return !hasSummaryData;
-        }).map(day => day.dayStr);
-
-        const ordersWithActivitySinceMinDate = new Set();
-        ordersByDay.forEach((ordersForDay, dayKey) => {
-            const normalizedDay = normalizeDayKey(dayKey, 'ordersByDay');
-            if (!normalizedDay || !isOnOrAfterMinDate(normalizedDay)) return;
-            (ordersForDay || []).forEach((entry) => {
-                const orderId = entry?.orderId || entry?.zlecenieId || entry?.id || null;
-                if (orderId) ordersWithActivitySinceMinDate.add(orderId);
-            });
+        const today = dateKey(new Date());
+        const daysInRange = checklistDays(today);
+        const daysWithoutSummary = daysInRange.filter(day => {
+            const doc = dayDocsByDay.get(day);
+            const activity = ordersByDay.get(day)?.length || String(doc?.notatka || doc?.note || '').trim();
+            return missingDay(day, today, resolveDayStatus(day), computeDayTotals(day).totals, activity);
         });
 
-        const ordersWithoutBilling = _wszystkieZleceniaCache
-            .filter((order) => {
-                const status = order?.status;
-                if (!(status === 'zakończone' || status === 'zakonczone')) return false;
-                if (!ordersWithActivitySinceMinDate.has(order.id)) return false;
-                const billed = Number(order?.wyfakturowaneGodziny ?? order?.wyfakturowane ?? 0) || 0;
-                return billed <= 0;
-            })
-            .map(order => order.id);
+        const ordersWithoutBilling = unbilledOrders(_wszystkieZleceniaCache, ordersByDay, checklistStart, today);
 
-        const plannedLeaveWithoutCalendar = plannedLeaveEntries
-            .filter((entry) => {
-                const days = listDaysInclusive(entry.startDate, entry.endDate)
-                    .filter(day => isOnOrAfterMinDate(day) && !isWeekend(day));
-                if (!days.length) return false;
-                const hasCalendarEntry = days.some(day => leaveByDay.has(day));
-                return !hasCalendarEntry;
-            })
-            .map(entry => entry.id);
+        const plannedLeaveWithoutCalendar = overduePlans(ledger().outstanding, resolveDayStatus, today);
 
         const total = daysWithoutSummary.length + ordersWithoutBilling.length + plannedLeaveWithoutCalendar.length;
 
@@ -1538,16 +1324,6 @@ function initializeApp() {
         _wszystkieZleceniaCache.map(order => [order.id, order])
     );
 
-    const hashString = (value) => {
-        const source = String(value || '');
-        let hash = 0;
-        for (let i = 0; i < source.length; i += 1) {
-            hash = ((hash << 5) - hash) + source.charCodeAt(i);
-            hash |= 0;
-        }
-        return Math.abs(hash).toString(36);
-    };
-
     const resolveOrderClientName = (orderId, entryClientName, orderIndex) => {
         if (entryClientName) return entryClientName;
         const order = orderIndex.get(orderId);
@@ -1557,15 +1333,17 @@ function initializeApp() {
     };
 
     const buildManualDayDoc = (dayDoc = {}) => ({
+        leaveAmount: dayDoc.leaveAmount,
         work: parsePlNumber(dayDoc?.work ?? dayDoc?.praca ?? 0),
         drive: parsePlNumber(dayDoc?.drive ?? dayDoc?.jazda ?? 0),
         billed: parsePlNumber(dayDoc?.billed ?? dayDoc?.fakturowane ?? 0),
-        over: parsePlNumber(dayDoc?.nadgodziny ?? 0),
+        over: parsePlNumber(dayDoc?.nadgodziny ?? dayDoc?.over),
     });
 
     const buildOrdersForDay = (dayDoc = {}, orderIndex) => {
         const { powiazane } = normalizujPowiazaneZlecenia(dayDoc || {});
         return powiazane.map(entry => ({
+            entryId: entry.entryId,
             orderId: entry.zlecenieId,
             clientName: resolveOrderClientName(entry.zlecenieId, entry.klientNazwa, orderIndex),
             work: parsePlNumber(entry?.work ?? 0),
@@ -1577,8 +1355,8 @@ function initializeApp() {
 
     const rebuildCalendarDecorations = (rangeStart, rangeEnd) => {
         const view = calendar?.view || window.__fcCalendar?.view;
-        const start = rangeStart || view?.currentStart || null;
-        const end = rangeEnd || view?.currentEnd || null;
+        const start = rangeStart || view?.activeStart || view?.currentStart || null;
+        const end = rangeEnd || view?.activeEnd || view?.currentEnd || null;
         const summaryByDay = {};
         const leaveByDayOut = {};
         const noteByDay = {};
@@ -1602,20 +1380,19 @@ function initializeApp() {
                 leaveByDayOut[normalizedDay] = status;
                 return;
             }
-            const ordersForDay = Array.isArray(ordersByDay.get(normalizedDay)) ? ordersByDay.get(normalizedDay) : [];
             if (dayDoc) {
                 const { powiazane } = normalizujPowiazaneZlecenia(dayDoc);
                 powiazane.forEach((entry) => {
                     try {
                         const clientName = resolveOrderClientName(entry.zlecenieId, entry.klientNazwa, orderIndex);
-                        const idSuffix = entry.zlecenieId || hashString(clientName || 'client');
+                        const idSuffix = JSON.stringify([entry.zlecenieId, entry.entryId]);
                         orderEvents.push({
                             id: `client_${normalizedDay}_${idSuffix}`,
                             start: normalizedDay,
                             allDay: true,
                             title: clientName || 'Zlecenie',
                             classNames: ['order-event', 'fc-client-chip', 'client-chip', 'bober-chip', 'bober-chip--client'],
-                            extendedProps: { day: normalizedDay, orderId: entry.zlecenieId || null, type: 'client' },
+                            extendedProps: { day: normalizedDay, entryId: entry.entryId, orderId: entry.zlecenieId || null, type: 'client' },
                             sortOrder: 1
                         });
                     } catch (error) {
@@ -1988,19 +1765,19 @@ function initializeApp() {
         const group = getUnfinishedItemConfig().find(item => item.key === unfinishedDrawerView.mode);
         if (group) {
             const orders = buildOrderIndex();
-            const plans = new Map(plannedLeaveEntries.map(entry => [entry.id, entry]));
             list.innerHTML = '<div class="unfinished-subheader"><button type="button" class="btn-ghost" data-unfinished-back>← Wróć</button><span></span></div>';
             list.querySelector('span').textContent = group.title;
-            unfinishedSummary[group.key].forEach(id => {
+            unfinishedSummary[group.key].forEach(item => {
+                const id = item.day || item;
                 const button = document.createElement('button');
                 button.type = 'button';
                 button.className = 'unfinished-item';
                 button.dataset.unfinishedTarget = id;
-                const plan = plans.get(id);
+
                 button.textContent = group.key === 'ordersWithoutBilling'
                     ? pobierzNazweZlecenia(orders.get(id)) || id
-                    : group.key === 'plannedLeaveWithoutCalendar' && plan
-                        ? `${plan.startDate} – ${plan.endDate} · ${plan.type}`
+                    : group.key === 'plannedLeaveWithoutCalendar'
+                        ? `${id} · ${item.conflict ? 'Konflikt: ' + item.conflict : 'Brakuje URL'} · ${formatDaysValue(item.missing)}`
                         : id;
                 list.append(button);
             });
@@ -2083,19 +1860,11 @@ function initializeApp() {
             if (item) {
                 const id = item.dataset.unfinishedTarget;
                 setUnfinishedDrawerOpen(false);
-                if (unfinishedDrawerView.mode === 'daysWithoutSummary') {
-                    openUnfinishedDay(id);
-                } else if (unfinishedDrawerView.mode === 'ordersWithoutBilling') {
+                if (unfinishedDrawerView.mode === 'ordersWithoutBilling') {
                     showTab('zlecenia');
                     handleDetailsButtonClick(id);
                 } else {
-                    const entry = plannedLeaveEntries.find(plan => plan.id === id);
-                    if (!entry) return;
-                    showTab('podsumowanie');
-                    setSummaryTab('vacation');
-                    setActiveVacationTab('planned');
-                    setPlannedLeaveFormState(entry);
-                    plannedLeaveForm?.scrollIntoView({ block: 'center' });
+                    openUnfinishedDay(id);
                 }
                 return;
             }
@@ -2394,8 +2163,7 @@ function initializeApp() {
                         updateCalendarToolbarState();
                         applyCalendarResponsiveOptions();
                         applyDayPanelState();
-                        const { currentStart, currentEnd } = viewInfo.view;
-                        rebuildCalendarDecorations(currentStart, currentEnd);
+                        rebuildCalendarDecorations(viewInfo.start, viewInfo.end);
                         if (selectedCalendarDayKey) {
                             setSelectedCalendarDay(selectedCalendarDayKey);
                         }
@@ -2565,7 +2333,7 @@ function initializeApp() {
                 kalendarzForm['nadgodziny'].value = dane.nadgodziny || 0;
                 kalendarzForm['czas-jazdy'].value = normalized.drive || 0;
                 kalendarzForm['kalendarz-notatka'].value = dane.notatka || '';
-                const { powiazane, maPowiazania } = normalizujPowiazaneZlecenia(dane);
+                const { powiazane, maPowiazania } = normalizujPowiazaneZlecenia(normalized);
                 manualFakturowaneValue = resolveManualBilled(dane, maPowiazania);
                 multiZlecenia = powiazane;
                 renderMultiZlecenia();
@@ -2579,7 +2347,7 @@ function initializeApp() {
                     const orderIndex = buildOrderIndex();
                     const dayDocForTotals = buildDayDocForTotals({
                         ...normalizeDayRecord(dayKey, dane),
-                        zleceniaPowiazane: normalizujPowiazaneZlecenia(dane).powiazane
+                        zleceniaPowiazane: normalizujPowiazaneZlecenia({ ...dane, id: dayKey }).powiazane
                     });
                     dayDocsByDay.set(dayKey, dayDocForTotals);
                     manualByDay.set(dayKey, buildManualDayDoc(dayDocForTotals));
@@ -2621,9 +2389,7 @@ function initializeApp() {
         renderCalendarOrderAction();
     }
 
-    function canonicalOrderLinkId(entry = {}) {
-        return String(entry.zlecenieId || entry.orderId || entry.linkedOrderId || entry.idZlecenia || entry.order?.id || '').trim();
-    }
+    const canonicalOrderLinkId = linkId;
 
     function buildOrderLinkPayload({ entryId, zlecenieId, klientNazwa, selectedOrder = {}, selectedMachine = {}, fakturowane = 0, jazda = 0 }) {
         return {
@@ -2811,6 +2577,7 @@ function initializeApp() {
         const dane = {
             date: data,
             work: Number(kalendarzForm['godziny-pracy'].value) || 0,
+            manualDrive: Number(kalendarzForm['czas-jazdy'].value) || 0,
             drive: Number(kalendarzForm['czas-jazdy'].value) || 0,
             billed: fakturowaneDoZapisu,
             manualBilled,
@@ -2838,7 +2605,7 @@ function initializeApp() {
             const orderIndex = buildOrderIndex();
             const dayDocForTotals = buildDayDocForTotals({
                 ...normalizeDayRecord(dayKey, dane),
-                zleceniaPowiazane: normalizujPowiazaneZlecenia(dane).powiazane
+                zleceniaPowiazane: normalizujPowiazaneZlecenia({ ...dane, id: dayKey }).powiazane
             });
             dayDocsByDay.set(dayKey, dayDocForTotals);
             manualByDay.set(dayKey, buildManualDayDoc(dayDocForTotals));
@@ -2860,6 +2627,7 @@ function initializeApp() {
                 wszystkieWpisyKalendarza.push(localRecord);
             }
             refreshOrderTime();
+            refreshPlans();
             rebuildCalendarDecorations();
             renderPulpitTime();
             updateUnfinishedSummary();
@@ -2908,16 +2676,16 @@ function initializeApp() {
             const dayStr = normalizeDayKey(id, 'godziny_pracy.id');
             if (!dayStr) return;
             const normalizedDay = normalizeDayRecord(id, dane);
-            const { powiazane, suma } = normalizujPowiazaneZlecenia(dane);
+            const { powiazane, suma } = normalizujPowiazaneZlecenia(normalizedDay);
             const wpis = {
                 ...normalizedDay,
                 billed: suma,
                 fakturowane: suma,
-                nadgodziny: Number(dane?.nadgodziny ?? 0) || 0,
+                nadgodziny: parsePlNumber(dane?.nadgodziny ?? dane?.over),
                 zleceniaPowiazane: powiazane
             };
             wszystkieWpisyKalendarza.push(wpis);
-            const dayDocForTotals = buildDayDocForTotals({ ...normalizedDay, zleceniaPowiazane: powiazane });
+            const dayDocForTotals = buildDayDocForTotals(wpis);
             dayDocsByDay.set(dayStr, dayDocForTotals);
             manualByDay.set(dayStr, buildManualDayDoc(dayDocForTotals));
             const ordersForDay = buildOrdersForDay(dayDocForTotals, orderIndex);
@@ -2929,6 +2697,7 @@ function initializeApp() {
         });
 
         dayEntriesLoaded = true;
+        refreshPlans();
         refreshOrderTime();
         if (render) {
             rebuildCalendarDecorations();
@@ -2958,34 +2727,6 @@ function initializeApp() {
                 else console.error('[calendar-data] odczyt ewidencji nie powiódł się', error);
             });
         });
-    }
-
-    function agregujPodsumowanieMiesiaca(start, end, wpisy) {
-        const wpisyZMiesiaca = (wpisy || []).filter((wpis) => {
-            const dataWpisu = new Date(wpis.id);
-            return dataWpisu >= start && dataWpisu < end;
-        });
-        const sumyMies = wpisyZMiesiaca.reduce((acc, wpis) => {
-            const wpisType = wpis?.extendedProps?.type || wpis?.extendedProps?.typ || wpis?.typ;
-            if (wpis?.leaveKind) {
-                return acc;
-            }
-            if (wpis?.flags?.urlop || wpis?.flags?.l4 || wpis?.flags?.swieto || wpis?.flags?.wolne || wpis?.flags?.szkolenie) {
-                return acc;
-            }
-            if (typeof wpisType === 'string' && wpisType.startsWith('LEAVE')) {
-                return acc;
-            }
-            acc.praca += wpis.praca || 0;
-            acc.wyfakturowaneGodziny += wpis.fakturowane || 0;
-            acc.nadgodziny += wpis.nadgodziny || 0;
-            acc.jazda += wpis.jazda || 0;
-            return acc;
-        }, { praca: 0, wyfakturowaneGodziny: 0, nadgodziny: 0, jazda: 0 });
-        return {
-            ...sumyMies,
-            absorpcja: obliczAbsorpcja(sumyMies.wyfakturowaneGodziny, sumyMies.praca)
-        };
     }
 
     const getQuickActionsData = () => ({
@@ -3051,15 +2792,11 @@ function initializeApp() {
         const weekday = today.getDay();
         const start = addDaysToDate(today, weekday === 0 ? -6 : 1 - weekday);
         const days = listDaysInRange(start, addDaysToDate(start, 7));
-        return { days, statuses: new Map(days.map(day => [day, resolveDayStatus(day)])) };
+        return { days, today: dateKey(today) };
     };
 
-    const buildWeekPreviewModel = ({ days, statuses }) => {
-        const missingDays = days.filter(day => {
-            if (isWeekend(day) || DAY_OFF_STATUSES.includes(statuses.get(day))) return false;
-            const entry = dayDocsByDay.get(day);
-            return !entry || (Boolean(String(entry.notatka ?? '').trim()) && !computeDayTotals(day).hasData);
-        });
+    const buildWeekPreviewModel = ({ days, today }) => {
+        const missingDays = days.filter(day => missingDay(day, today, resolveDayStatus(day), computeDayTotals(day).totals));
         return { stats: aggregateTimeStats(days), missingDays };
     };
 
@@ -3079,7 +2816,9 @@ function initializeApp() {
         const start = new Date(now.getFullYear(), now.getMonth(), 1);
         const end = new Date(now.getFullYear(), now.getMonth() + 1, 1);
         pulpitMonthLabel.textContent = `— ${start.toLocaleDateString('pl-PL', { month: 'long', year: 'numeric' })}`;
-        renderTimeStats(kalendarzPodsumowanieDiv, aggregateTimeStats(listDaysInRange(start, end)));
+        const invoices = buildInvoiceStatsByMonth(_wszystkieZleceniaCache).monthStats;
+        const billed = invoices.get(dateKey(start).slice(0, 7))?.invoicedHours ?? 0;
+        renderTimeStats(kalendarzPodsumowanieDiv, aggregateTimeStats(listDaysInRange(start, end), computeDayTotals, billed));
     }
 
     function renderPulpitActiveOrders() {
@@ -3544,33 +3283,12 @@ function initializeApp() {
     }
 
     function normalizujPowiazaneZlecenia(dane) {
-        const lista = Array.isArray(dane?.zleceniaPowiazane) ? dane.zleceniaPowiazane : [];
-        const powiazane = lista
-            .filter(p => p && canonicalOrderLinkId(p))
-            .map((p, index) => {
-                const zlecenieId = canonicalOrderLinkId(p);
-                return ({
-                entryId: String(p.entryId || `${dane?.date || dane?.id || 'unknown-day'}:${zlecenieId}:${index}`),
-                zlecenieId,
-                klientNazwa: p.klientNazwa || pobierzNazwePowiazania(p.zlecenieId),
-                fakturowane: Number(p.invoicedForOrderHours ?? p.fakturowaneDlaZlecenia ?? p.fakturowane) || 0,
-                jazda: Number(p.driveForOrderHours ?? p.czasJazdyDlaZlecenia ?? p.jazda ?? p.driveHours ?? p.czasJazdy) || 0
-            });
-            });
-
-        if (!powiazane.length && dane?.zlecenieId) {
-            powiazane.push({
-                entryId: String(dane?.entryId || dane?.id || `${dane?.date || dane?.zlecenieId || 'unknown-day'}:${dane.zlecenieId}:0`),
-                zlecenieId: dane.zlecenieId,
-                klientNazwa: dane.klientNazwa || pobierzNazwePowiazania(dane.zlecenieId),
-                fakturowane: Number(dane.invoicedForOrderHours ?? dane.fakturowaneDlaZlecenia ?? dane.fakturowane) || 0,
-                jazda: Number(dane.driveForOrderHours ?? dane.czasJazdyDlaZlecenia ?? dane.jazda) || 0
-            });
-        }
-
+        const powiazane = dayLinks(dane).filter(entry => entry.zlecenieId).map(entry => ({
+            ...entry, klientNazwa: entry.klientNazwa || pobierzNazwePowiazania(entry.zlecenieId)
+        }));
         const sumaPowiazanych = powiazane.reduce((acc, el) => acc + (Number(el.fakturowane) || 0), 0);
         const maPowiazania = powiazane.length > 0;
-        const fallback = Number(dane?.fakturowane) || 0;
+        const fallback = resolveManualBilled(dane, maPowiazania);
         const suma = maPowiazania ? sumaPowiazanych : fallback;
         return { powiazane, suma, maPowiazania };
     }
@@ -3578,11 +3296,7 @@ function initializeApp() {
     function buildDayDocForTotals(dayDoc = {}) {
         const normalizedKind = normalizeDayLeaveValue(dayDoc?.leaveKind || dayDoc?.dayLeave || '');
         const leaveKind = normalizedKind && normalizedKind !== DAY_LEAVE_NONE ? normalizedKind : null;
-        const powiazane = Array.isArray(dayDoc?.powiazane)
-            ? dayDoc.powiazane
-            : Array.isArray(dayDoc?.zleceniaPowiazane)
-                ? dayDoc.zleceniaPowiazane
-                : [];
+        const powiazane = dayDoc.zleceniaPowiazane ?? dayDoc.powiazane ?? [];
         const flags = normalizeDayFlags(dayDoc?.flags || {}, leaveKind);
         return {
             ...dayDoc,
@@ -3607,18 +3321,21 @@ function initializeApp() {
     };
 
     function normalizeDayRecord(id, dane = {}) {
+        const drive = manualDrive(dane);
         const leaveKindNormalized = normalizeDayLeaveValue(dane.leaveKind || dane.dayLeave || '');
         const flags = normalizeDayFlags(dane.flags || {}, leaveKindNormalized);
         return {
             ...dane,
             id,
             date: dane.date || id || '',
-            work: Number(dane.work ?? dane.praca) || 0,
-            drive: Number(dane.drive ?? dane.jazda) || 0,
+            work: parsePlNumber(dane.work ?? dane.praca),
+            drive,
+            manualDrive: drive,
+            zleceniaPowiazane: dayLinks(dane, id),
             billed: Number(dane.billed ?? dane.fakturowane) || 0,
             flags,
             leaveKind: leaveKindNormalized && leaveKindNormalized !== DAY_LEAVE_NONE ? leaveKindNormalized : null,
-            leaveAmount: leaveKindNormalized === 'URL' ? parseLeaveAmount(dane.leaveAmount, 1) : 0
+            leaveAmount: flags.urlop ? parseLeaveAmount(dane.leaveAmount, 1) : 0
         };
     }
 
@@ -3664,9 +3381,9 @@ function initializeApp() {
 
         (monthDays || []).forEach(day => {
             const normalized = normalizeDayRecord(day.id || day.date, day);
-            work += Number(normalized.work) || 0;
-            // Ten sam skonfigurowany agregator dnia zasila kalendarz i ewidencję czasu.
-            over += Number(aggregateDayData(normalized.date).nadgodziny) || 0;
+            const { totals } = computeDayTotals(normalized.date);
+            work += totals.work;
+            over += totals.over;
 
             const key = normalized.date;
             if (!key) return;
@@ -3700,7 +3417,7 @@ function initializeApp() {
         const miesiace = [];
         const sumyRocznePerRok = [];
         const lata = Object.keys(grouped).map(Number).sort((a, b) => a - b);
-        const globalTotals = { work: 0, drive: 0, billed: 0, over: 0, gross: 0, net: 0, l4Days: 0, urlopDays: 0 };
+        const globalTotals = { norm: 0, eligibleHours: 0, work: 0, drive: 0, billed: 0, over: 0, gross: 0, net: 0, l4Days: 0, urlopDays: 0 };
         const yearsDetailed = [];
 
         lata.forEach(year => {
@@ -3720,7 +3437,7 @@ function initializeApp() {
                 stats.drive = monthlyDriveHours;
                 stats.gross = baseGross;
                 stats.net = baseNet;
-                stats.absorpcja = obliczAbsorpcjaDoBazy(stats.billed, ABSORPTION_MONTHLY_BASE_HOURS);
+                stats.absorpcja = absorption(stats.billed, monthNorm(miesiacKey));
                 const label = formatujMiesiac(miesiacKey);
                 const monthRecord = {
                     miesiac: miesiacKey,
@@ -3756,9 +3473,9 @@ function initializeApp() {
                 yearSum.urlopDays += stats.urlopDays;
             });
 
-            const elapsedMonths = getElapsedMonthsForYearAbsorption(year);
-            const yearlyBaseHours = elapsedMonths * ABSORPTION_MONTHLY_BASE_HOURS;
-            const yearAbsorpcja = obliczAbsorpcjaDoBazy(yearSum.billed, yearlyBaseHours);
+            const { months: elapsedMonths, norm: yearlyBaseHours, percent: yearAbsorpcja, billed } = annualAbsorption(year, invoiceByMonth);
+            globalTotals.norm += yearlyBaseHours;
+            globalTotals.eligibleHours += billed;
             sumyRocznePerRok.push({
                 rok: year,
                 praca: yearSum.work,
@@ -3813,7 +3530,7 @@ function initializeApp() {
             wyfakturowaneGodziny: globalTotals.billed,
             nadgodziny: globalTotals.over,
             urlopDaysUsed: globalTotals.urlopDays,
-            absorpcja: obliczAbsorpcja(globalTotals.billed, globalTotals.work)
+            absorpcja: absorption(globalTotals.eligibleHours, globalTotals.norm)
         };
 
         return { miesiace, sumyRoczne, sumyRocznePerRok, lata, yearlyGrouped: grouped, years: yearsDetailed };
@@ -3849,45 +3566,9 @@ function initializeApp() {
     }
 
 
-    function obliczPodsumowanieFinansowe(miesiac, wszystkieZlecenia) {
-        const pustyWynik = { sumaGodzin: 0, sumaBrutto: 0, sumaNetto: 0 };
-        if (!miesiac) return pustyWynik;
-
-        if (import.meta.env.DEV) {
-            const debugOrders = (wszystkieZlecenia || []).filter(z => isOrderClosed(z)).slice(0, 3);
-            debugOrders.forEach((order) => {
-                const amounts = computeOrderAmounts(order);
-                console.info('[billing-debug]', {
-                    id: order?.id,
-                    wyfakturowaneGodziny: getOrderInvoicedHours(order),
-                    stawka: order?.stawka ?? ORDER_TYPES[order?.typZlecenia]?.rate ?? null,
-                    grossOrder: order?.grossAmount ?? order?.kwotaBrutto ?? order?.brutto ?? order?.gross ?? order?.valueGross ?? null,
-                    netOrder: order?.netAmount ?? order?.kwotaNetto ?? order?.netto ?? order?.net ?? order?.valueNet ?? null,
-                    grossComputed: amounts.grossCents / 100,
-                    netComputed: amounts.netCents / 100,
-                    source: amounts.source
-                });
-            });
-        }
-
-        return wszystkieZlecenia
-            .filter(z => isOrderClosed(z) && resolveOrderSettlementMonth(z) === miesiac)
-            .reduce((acc, z) => {
-                const amounts = computeOrderAmounts(z);
-                acc.sumaGodzin += getOrderInvoicedHours(z);
-                acc.sumaBrutto += amounts.grossCents / 100;
-                acc.sumaNetto += amounts.netCents / 100;
-                return acc;
-            }, { ...pustyWynik });
-    }
-
-    function pobierzPraceZMiesiaca(miesiac) {
-        if (!miesiac) return 0;
-        return (wszystkieWpisyKalendarza || []).reduce((acc, wpis) => {
-            const normalized = normalizeDayRecord(wpis.id || wpis.date, wpis);
-            if (String(normalized.date || '').slice(0, 7) !== miesiac) return acc;
-            return acc + (Number(normalized.work) || 0);
-        }, 0);
+    function obliczPodsumowanieFinansowe(miesiac, orders) {
+        const stats = buildInvoiceStatsByMonth(orders).monthStats.get(miesiac);
+        return { sumaGodzin: stats?.invoicedHours ?? 0, sumaBrutto: stats?.grossAmount ?? 0, sumaNetto: stats?.netAmount ?? 0 };
     }
 
     function obliczIPokazPodsumowanieFinansowe() {
@@ -3896,7 +3577,8 @@ function initializeApp() {
         if (!zakonczoneSummaryContainer) return;
 
         const { sumaGodzin, sumaBrutto, sumaNetto } = finansowe;
-        const absorpcja = obliczAbsorpcja(sumaGodzin, pobierzPraceZMiesiaca(wybranyMiesiac));
+        const norm = monthNorm(wybranyMiesiac);
+        const absorpcja = absorption(sumaGodzin, norm);
 
         zakonczoneSummaryContainer.classList.add('orders-summary');
 
@@ -3908,7 +3590,7 @@ function initializeApp() {
     <div class="metric"><div class="label">Wyfakturowane</div><div class="value num">${(sumaGodzin || 0).toFixed(1)} h</div></div>
     <div class="metric"><div class="label">Brutto</div><div class="value num">${formatMoney(sumaBrutto)}</div></div>
     <div class="metric"><div class="label">Netto</div><div class="value num">${formatMoney(sumaNetto)}</div></div>
-    <div class="metric"><div class="label">Absorpcja</div><div class="value num">${fmtPct(absorpcja)}</div></div>
+    <div class="metric"><div class="label">Absorpcja</div><div class="value num">${fmtPct(absorpcja)}</div><small class="norm-detail">${sumaGodzin.toLocaleString('pl-PL')} / ${norm} h</small></div>
   `;
 
         const chart = document.createElement('div');
@@ -3933,11 +3615,6 @@ function initializeApp() {
     };
 
     const formatHours = (value) => `${(Number(value) || 0).toFixed(2)} h`;
-    const QUARTERLY_BONUS_THRESHOLDS = [
-        { name: 'I', min: 84, max: 108, rate: 2 },
-        { name: 'II', min: 109, max: 133, rate: 5 },
-        { name: 'III', min: 134, max: 168, rate: 7 }
-    ];
     const PL_MONTHS = ['styczeń', 'luty', 'marzec', 'kwiecień', 'maj', 'czerwiec', 'lipiec', 'sierpień', 'wrzesień', 'październik', 'listopad', 'grudzień'];
 
     const monthKeyToParts = (monthKey = '') => {
@@ -3989,20 +3666,6 @@ function initializeApp() {
         };
     };
 
-    const resolveQuarterlyThreshold = (averageHours) => QUARTERLY_BONUS_THRESHOLDS.find((threshold) => averageHours >= threshold.min && averageHours <= threshold.max) || null;
-
-    const countBusinessDaysInclusive = (startDate, endDate) => {
-        if (!(startDate instanceof Date) || !(endDate instanceof Date) || Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime()) || startDate > endDate) return 0;
-        let count = 0;
-        const day = new Date(startDate);
-        while (day <= endDate) {
-            const weekDay = day.getDay();
-            if (weekDay !== 0 && weekDay !== 6) count += 1;
-            day.setDate(day.getDate() + 1);
-        }
-        return count;
-    };
-
     const computeQuarterlyBonusModel = () => {
         const invoiceByMonth = buildInvoiceStatsByMonth(_wszystkieZleceniaCache).monthStats;
         const driveByMonth = aggregateMonthlyDriveHours(wszystkieWpisyKalendarza || []);
@@ -4038,13 +3701,7 @@ function initializeApp() {
                 acc.total += item.total;
                 return acc;
             }, { billed: 0, drive: 0, total: 0 });
-            const average = totals.total / 3;
-            const threshold = resolveQuarterlyThreshold(average);
-            const grossBonus = average * 3 * (threshold?.rate || 0);
-            const netBonus = grossBonus * 0.7;
-            const nextThreshold = QUARTERLY_BONUS_THRESHOLDS.find((item) => average < item.min) || null;
-            const missingHours = nextThreshold ? Math.max(0, (nextThreshold.min * 3) - totals.total) : 0;
-            return { period, months, totals, average, threshold, nextThreshold, missingHours, grossBonus, netBonus };
+            return { period, months, totals, ...quarterlyBonus(totals.total) };
         });
 
         const currentPeriodMeta = resolveQuarterlyPeriodForMonth(now.getFullYear(), now.getMonth() + 1);
@@ -4053,7 +3710,7 @@ function initializeApp() {
         if (!current) return { current: null, history: summary.reverse() };
 
         const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-        const remainingBusinessDays = countBusinessDaysInclusive(tomorrow, current.period.endDate);
+        const remainingBusinessDays = countBusinessDaysInclusive(tomorrow, current.period.endDate, ledger().planned, resolveDayStatus, readLeaveAmount);
         const neededPerDay = current.nextThreshold && remainingBusinessDays > 0
             ? current.missingHours / remainingBusinessDays
             : 0;
@@ -4081,12 +3738,14 @@ function initializeApp() {
             : model.history.slice(0, historyPreviewLimit);
         const hasMoreHistory = model.history.length > historyPreviewLimit;
         const periodRange = current.threshold
-            ? `${current.threshold.min}–${current.threshold.max}`
+            ? `od ${current.threshold.min} h`
             : 'poza progami';
         const nextThresholdText = current.nextThreshold
             ? `${current.missingHours.toFixed(2)} h do progu ${current.nextThreshold.name}`
             : 'Najwyższy próg osiągnięty';
-        const neededPerDayText = current.nextThreshold
+        const neededPerDayText = current.nextThreshold && !current.remainingBusinessDays
+            ? "Brak dostępnych dni roboczych do końca okresu"
+            : current.nextThreshold
             ? `${current.neededPerDay.toFixed(2)} h/dzień (pozostałe dni robocze: ${current.remainingBusinessDays})`
             : '0.00 h/dzień';
         quarterlyBonusSummaryContainer.innerHTML = `
@@ -4230,7 +3889,7 @@ ${years.map(y => `
             <span>Nadgodziny: ${formatHours(y.sum.over)}</span>
             <span>Brutto: ${formatMoney(y.sum.gross)}</span>
             <span>Netto: ${formatMoney(y.sum.net)}</span>
-            <span>Absorpcja: ${(Number(y.sum.absorpcja)||0).toFixed(1)}%</span>
+            <span>Absorpcja: ${(Number(y.sum.absorpcja)||0).toFixed(1).replace('.', ',')}%</span>
             <span>L4: ${formatDaysValue(y.sum.l4Days)}</span>
             <span>Urlop: ${formatDaysValue(y.sum.urlopDays)}</span>
           </span>
@@ -4254,7 +3913,7 @@ ${years.map(y => `
               <td>${(Number(m.over) || 0).toFixed(2)} h</td>
               <td>${formatMoney(m.gross)}</td>
               <td>${formatMoney(m.net)}</td>
-              <td><span class="badge-value">${(Number(m.absorpcja)||0).toFixed(1)}%</span></td>
+              <td><span class="badge-value">${(Number(m.absorpcja)||0).toFixed(1).replace('.', ',')}%</span></td>
               <td>${m.l4Days}</td>
               <td>${formatDaysValue(m.urlopDays)}</td>
             </tr>`).join('')}
@@ -4268,7 +3927,7 @@ ${years.map(y => `
             <td>${(Number(y.sum.over) || 0).toFixed(2)} h</td>
             <td>${formatMoney(y.sum.gross)}</td>
             <td>${formatMoney(y.sum.net)}</td>
-            <td><span class="badge-value">${(Number(y.sum.absorpcja)||0).toFixed(1)}%</span></td>
+            <td><span class="badge-value">${(Number(y.sum.absorpcja)||0).toFixed(1).replace('.', ',')}%</span></td>
             <td>${y.sum.l4Days}</td>
             <td>${formatDaysValue(y.sum.urlopDays)}</td>
           </tr>
@@ -4279,19 +3938,11 @@ ${years.map(y => `
 `).join('')}`;
     }
 
-    const getPlannedLeaveTotal = (entries = []) => {
-        return (entries || []).reduce((acc, entry) => acc + countDaysInRange(entry.startDate, entry.endDate, entry.leaveDays), 0);
-    };
-
-    const calcVacationRemaining = (allowance, usedFromCalendar, plannedDays, adjustmentsSum) => {
-        return (Number(allowance) || 0) - (Number(usedFromCalendar) || 0) - (Number(plannedDays) || 0) + (Number(adjustmentsSum) || 0);
-    };
-
     const setVacationCollapsedSummary = ({ remaining = 0, used = 0, planned = 0, adjustments = 0 } = {}) => {
-        if (vacationCollapsedRemainingSpan) vacationCollapsedRemainingSpan.textContent = formatujLiczbe(remaining);
-        if (vacationCollapsedUsedSpan) vacationCollapsedUsedSpan.textContent = formatujLiczbe(used);
-        if (vacationCollapsedPlannedSpan) vacationCollapsedPlannedSpan.textContent = formatujLiczbe(planned);
-        if (vacationCollapsedAdjustmentsSpan) vacationCollapsedAdjustmentsSpan.textContent = formatujLiczbe(adjustments);
+        if (vacationCollapsedRemainingSpan) vacationCollapsedRemainingSpan.textContent = remaining.toLocaleString('pl-PL');
+        if (vacationCollapsedUsedSpan) vacationCollapsedUsedSpan.textContent = used.toLocaleString('pl-PL');
+        if (vacationCollapsedPlannedSpan) vacationCollapsedPlannedSpan.textContent = planned.toLocaleString('pl-PL');
+        if (vacationCollapsedAdjustmentsSpan) vacationCollapsedAdjustmentsSpan.textContent = adjustments.toLocaleString('pl-PL');
     };
 
     const setSummarySectionCollapsed = ({ cardId, toggleEl, contentEl, collapsed = false }) => {
@@ -4323,10 +3974,6 @@ ${years.map(y => `
         if (!uniqueYears.length) return;
         const resolved = uniqueYears.includes(Number(selectedValue)) ? Number(selectedValue) : uniqueYears[0];
         selectEl.value = String(resolved);
-    }
-
-    function getSelectedYearTotals() {
-        return selectedYearTotals;
     }
 
     function renderL4Summary() {
@@ -4382,13 +4029,6 @@ ${years.map(y => `
         return date.toLocaleDateString('pl-PL', { day: '2-digit', month: '2-digit', year: 'numeric' });
     };
 
-    const countDaysInRange = (startDate, endDate, explicitDays = null) => {
-        const explicit = normalizeHalfDayValue(explicitDays, { min: 0, fallback: 0 });
-        if (explicit > 0) return explicit;
-        const days = listDaysInclusive(startDate, endDate);
-        return days.filter(day => !isWeekendDay(day)).length;
-    };
-
     const renderUsedLeaveList = () => {
         if (!vacationUsedList) return;
         const usedDays = getUsedLeaveDays(selectedYearEntries, selectedYear);
@@ -4415,27 +4055,18 @@ ${years.map(y => `
         vacationUsedList.innerHTML = blocks.join('');
     };
 
-    const setActiveVacationTab = (tabId = 'used') => {
-        if (!vacationTabs) return;
-        const target = tabId || 'used';
-        vacationTabs.querySelectorAll('[data-vacation-tab]').forEach(btn => {
-            btn.classList.toggle('is-active', btn.dataset.vacationTab === target);
-        });
-        document.querySelectorAll('[data-vacation-panel]').forEach(panel => {
-            panel.classList.toggle('is-active', panel.dataset.vacationPanel === target);
-        });
-        persistVacationTab(target);
-    };
-
     const getPlannedLeaveCollection = () => collection(db, 'plannedLeave');
 
     const normalizePlannedLeaveEntry = (docSnap) => {
         const data = docSnap.data() || {};
-        const startDate = normalizeDayKey(data.startDate || data.start || data.from || data.startAt || data.start_date, 'plannedLeave.start');
-        const endDate = normalizeDayKey(data.endDate || data.end || data.to || data.endAt || data.end_date, 'plannedLeave.end');
+        const start = data.startDate || data.start || data.from || data.startAt || data.start_date;
+        const end = data.endDate || data.end || data.to || data.endAt || data.end_date;
+        const startDate = normalizeDateOnly(start?.toDate?.() ?? start);
+        const endDate = normalizeDateOnly(end?.toDate?.() ?? end);
         const resolvedYear = Number(data.year) || getYearFromValue(startDate) || selectedYear;
         return {
             id: docSnap.id,
+            dates: data.dates,
             year: resolvedYear,
             startDate: startDate || '',
             endDate: endDate || startDate || '',
@@ -4448,96 +4079,89 @@ ${years.map(y => `
         };
     };
 
-    async function listPlannedLeave(year) {
-        const snap = await getDocs(query(getPlannedLeaveCollection(), where('year', '==', Number(year))));
-        return snap.docs.map(normalizePlannedLeaveEntry)
-            .sort((a, b) => (a.startDate || '').localeCompare(b.startDate || ''));
+    const vacationSettings = new Map();
+    function loadSettings(year) {
+        if (!vacationSettings.has(year)) {
+            const request = Promise.all([getVacationAllowance(year), listVacationAdjustments(year)])
+                .then(([allowance, adjustments]) => ({
+                    allowance, adjustments, corrections: adjustments.reduce((sum, item) => sum + item.days, 0)
+                })).catch(error => {
+                    vacationSettings.delete(year);
+                    throw error;
+                });
+            vacationSettings.set(year, request);
+        }
+        return vacationSettings.get(year);
     }
 
-    const setPlannedLeaveFormState = (entry = null) => {
-        const isEditing = Boolean(entry);
-        plannedLeaveEditId = entry ? entry.id : null;
-        if (plannedLeaveSubmitBtn) plannedLeaveSubmitBtn.textContent = isEditing ? 'Zapisz plan' : 'Dodaj plan';
-        if (plannedLeaveCancelBtn) plannedLeaveCancelBtn.style.display = isEditing ? 'inline-flex' : 'none';
-        if (!plannedLeaveForm) return;
-        if (!entry) return;
-        if (plannedLeaveStartInput) plannedLeaveStartInput.value = entry.startDate || '';
-        if (plannedLeaveEndInput) plannedLeaveEndInput.value = entry.endDate || '';
-        if (plannedLeaveTypeSelect) plannedLeaveTypeSelect.value = entry.type || 'Urlop planowany';
-        if (plannedLeaveNoteInput) plannedLeaveNoteInput.value = entry.note || '';
-        if (plannedLeaveDaysInput) plannedLeaveDaysInput.value = entry.leaveDays ? String(entry.leaveDays) : '';
-    };
+    function vacationBalance(year, settings, outstanding) {
+        const used = getUsedLeaveDays(wszystkieWpisyKalendarza, year).reduce((sum, item) => sum + item.amount, 0);
+        return balance(year, settings.allowance, settings.corrections, used, outstanding);
+    }
 
-    const clearPlannedLeaveForm = () => {
-        if (plannedLeaveForm) plannedLeaveForm.reset();
-        setPlannedLeaveFormState(null);
-    };
-
-    const refreshPlannedLeaveDecorations = () => {
-        plannedLeaveByDay = new Map();
-        plannedLeaveEntries.forEach(entry => {
-            const days = listDaysInclusive(entry.startDate, entry.endDate);
-            days.forEach(day => plannedLeaveByDay.set(day, entry.type || 'PLAN'));
-        });
-        setDecorations({ summaryByDay: lastSummaryByDay, leaveByDay: lastLeaveByDay, noteByDay: lastNoteByDay, plannedLeaveByDay: Object.fromEntries(plannedLeaveByDay) });
-    };
-
-    const renderPlannedLeaveList = () => {
-        if (!plannedLeaveList || !plannedLeaveTotalSpan) return;
-        if (!plannedLeaveEntries.length) {
-            plannedLeaveList.innerHTML = '<p class="empty-state">Brak zaplanowanych urlopów w wybranym roku.</p>';
-            plannedLeaveTotalSpan.textContent = '0';
-            if (plannedLeaveTotalPanelSpan) plannedLeaveTotalPanelSpan.textContent = '0';
-            refreshPlannedLeaveDecorations();
-            return 0;
+    async function previewPlan(selection, editing) {
+        const version = planVersion;
+        const others = plannedLeaveEntries.filter(plan => plan.id !== editing?.id);
+        const conflicts = planConflicts(selection, ledger(others).planned);
+        const { outstanding } = ledger([...others, { dates: Object.fromEntries(selection) }]);
+        const years = [...new Set([...selection.keys()].map(day => Number(day.slice(0, 4))))].sort();
+        const balances = await Promise.all(years.map(async year => ({
+            year, ...vacationBalance(year, await loadSettings(year), outstanding)
+        })));
+        const stale = version !== planVersion || (editing && !plannedLeaveEntries.includes(editing));
+        const blocked = conflicts.length > 0 || !plansLoaded || !dayEntriesLoaded || stale;
+        const warnings = [];
+        if (stale) warnings.push('Plany zmieniły się w trakcie edycji. Otwórz plan ponownie.');
+        if (!plansLoaded || !dayEntriesLoaded) warnings.push('Trwa wczytywanie danych.');
+        if (conflicts.length) warnings.push('Istniejący plan: ' + conflicts.join(', '));
+        if (balances.some(item => item.remaining < 0)) warnings.push('Przekroczono dostępną pulę urlopu.');
+        for (const day of selection.keys()) {
+            const status = resolveDayStatus(day);
+            if (status && status !== 'URL') warnings.push('Konflikt: ' + day + ' · ' + status);
         }
-        const totalDays = getPlannedLeaveTotal(plannedLeaveEntries);
-        const formattedTotal = formatujLiczbe(totalDays);
-        plannedLeaveTotalSpan.textContent = formattedTotal;
-        if (plannedLeaveTotalPanelSpan) plannedLeaveTotalPanelSpan.textContent = formattedTotal;
-        plannedLeaveList.innerHTML = plannedLeaveEntries.map(entry => {
-            const count = countDaysInRange(entry.startDate, entry.endDate, entry.leaveDays);
-            const rangeLabel = `${formatDateLabel(entry.startDate)} → ${formatDateLabel(entry.endDate)}`;
-            const noteText = entry.note || 'Brak notatki';
-            return `
-                <div class="planned-leave-item" data-id="${entry.id}">
-                    <div class="planned-leave-item__head">
-                        <strong>${rangeLabel}</strong>
-                        <span class="planned-leave-item__type">${entry.type || '—'}</span>
-                    </div>
-                    <div class="planned-leave-item__meta">
-                        <span><b>${formatDaysValue(count)}</b></span>
-                        <span>liczono dni robocze</span>
-                    </div>
-                    <p class="planned-leave-item__note">Notatka: ${noteText}</p>
-                    <div class="actions">
-                        <button type="button" class="btn-secondary" data-action="edit" data-id="${entry.id}">Edytuj</button>
-                        <button type="button" class="btn-remove" data-action="delete" data-id="${entry.id}">Usuń</button>
-                    </div>
-                </div>
-            `;
-        }).join('');
-        refreshPlannedLeaveDecorations();
-        return totalDays;
-    };
+        return { balances, blocked, warning: warnings.join(' ') };
+    }
 
-    async function refreshPlannedLeaveEntries() {
-        plannedLeaveEntries = await listPlannedLeave(selectedYear);
-        const total = renderPlannedLeaveList();
-        updateUnfinishedSummary();
-        return Number(total) || 0;
+    const planner = mountPlanner({
+        status: resolveDayStatus, year: () => selectedYear, preview: previewPlan,
+        save: (editing, payload) => editing
+            ? updateDoc(doc(db, 'plannedLeave', editing.id), payload)
+            : addDoc(getPlannedLeaveCollection(), { ...payload, createdAt: serverTimestamp() }),
+        remove: plan => deleteDoc(doc(db, 'plannedLeave', plan.id))
+    });
+
+    function refreshPlans() {
+        const { outstanding } = ledger();
+        plannedLeaveByDay = outstanding;
+        setDecorations({ summaryByDay: lastSummaryByDay, leaveByDay: lastLeaveByDay, noteByDay: lastNoteByDay, plannedLeaveByDay: Object.fromEntries(outstanding) });
+        planner.refresh();
+    }
+
+    function listenForPlans() {
+        onSnapshot(getPlannedLeaveCollection(), snapshot => {
+            planVersion++;
+            plannedLeaveEntries = snapshot.docs.map(normalizePlannedLeaveEntry);
+            plansLoaded = true;
+            refreshPlans();
+            updateUnfinishedSummary();
+            void odswiezPodsumowania();
+        }, () => {
+            plansLoaded = false;
+            document.getElementById('planned-leave-list').textContent = 'Nie udało się wczytać planów.';
+        });
     }
 
     async function getVacationAllowance(year) {
         const snap = await getDoc(doc(db, 'vacation_allowance', String(year)));
         if (snap.exists()) {
-            return Number(snap.data()?.totalDays) || DEFAULT_VACATION_ALLOWANCE;
+            return Number(snap.data()?.totalDays ?? DEFAULT_VACATION_ALLOWANCE);
         }
         return DEFAULT_VACATION_ALLOWANCE;
     }
 
     async function setVacationAllowance(year, totalDays) {
         await setDoc(doc(db, 'vacation_allowance', String(year)), { totalDays: Number(totalDays) || 0 });
+        vacationSettings.delete(year);
     }
 
     const getVacationAdjustmentsCollection = (year) => collection(db, 'vacation_adjustments', String(year), 'items');
@@ -4555,11 +4179,13 @@ ${years.map(y => `
             createdAt: serverTimestamp()
         };
         const ref = await addDoc(getVacationAdjustmentsCollection(year), payload);
+        vacationSettings.delete(year);
         return { id: ref.id, ...payload };
     }
 
     async function removeAdjustment(id, year) {
         await deleteDoc(doc(db, 'vacation_adjustments', String(year), 'items', id));
+        vacationSettings.delete(year);
     }
 
     async function fetchSelectedYearEntries(year) {
@@ -4575,12 +4201,12 @@ ${years.map(y => `
         snapshot.forEach((docSnap) => {
             const dane = docSnap.data();
             const normalizedDay = normalizeDayRecord(docSnap.id, dane);
-            const { powiazane, suma } = normalizujPowiazaneZlecenia(dane);
+            const { powiazane, suma } = normalizujPowiazaneZlecenia(normalizedDay);
             entries.push({
                 ...normalizedDay,
                 billed: suma,
                 fakturowane: suma,
-                nadgodziny: Number(dane?.nadgodziny ?? 0) || 0,
+                nadgodziny: parsePlNumber(dane?.nadgodziny ?? dane?.over),
                 zleceniaPowiazane: powiazane
             });
         });
@@ -4606,30 +4232,27 @@ ${years.map(y => `
         }
         selectedYearEntries = entries;
         selectedYearSummary = (summary.years || []).find(y => Number(y.year) === year) || null;
-        selectedYearTotals = (summary.sumyRocznePerRok || []).find(r => Number(r.rok) === year) || null;
         selectedYearNeedsRefresh = false;
         selectedYearLoadedFor = year;
     }
 
     async function renderVacationSummary() {
         if (!vacationAllowanceInput || !vacationUsedSpan || !vacationRemainingSpan || !vacationAdjustmentsDiv) return;
-        const [allowance, plannedTotal, adjustments] = await Promise.all([
-            getVacationAllowance(selectedYear),
-            refreshPlannedLeaveEntries().catch(error => {
-                console.error('[vacation] refresh planned leave failed', error);
-                return 0;
-            }),
-            listVacationAdjustments(selectedYear)
-        ]);
+        const year = selectedYear;
+        const settings = await loadSettings(year);
+        if (selectedYear !== year) return;
+        const { allowance, adjustments, corrections: adjustmentsSum } = settings;
+        const { planned: plannedTotal, used: usedFromCalendar, remaining, usedPercent, plannedPercent } =
+            vacationBalance(year, settings, ledger().outstanding);
+        planner.renderPlans(yearPlans(plannedLeaveEntries, year, resolveDayStatus));
         vacationAllowanceInput.value = allowance;
-        const adjustmentsSum = adjustments.reduce((acc, adj) => acc + (Number(adj.days) || 0), 0);
-        const yearTotals = getSelectedYearTotals();
-        const usedFromCalendar = Number(yearTotals?.urlopDaysUsed) || 0;
-        const remaining = calcVacationRemaining(allowance, usedFromCalendar, plannedTotal, adjustmentsSum);
-
-        vacationUsedSpan.textContent = formatujLiczbe(usedFromCalendar);
-        if (vacationAdjustmentsTotalSpan) vacationAdjustmentsTotalSpan.textContent = formatujLiczbe(adjustmentsSum);
-        vacationRemainingSpan.textContent = formatujLiczbe(remaining);
+        document.getElementById('pool-total').textContent = allowance.toLocaleString('pl-PL');
+        document.getElementById('bar-used').style.width = usedPercent + '%';
+        document.getElementById('bar-planned').style.width = plannedPercent + '%';
+        plannedLeaveTotalSpan.textContent = plannedTotal.toLocaleString('pl-PL');
+        vacationUsedSpan.textContent = usedFromCalendar.toLocaleString('pl-PL');
+        vacationAdjustmentsTotalSpan.textContent = adjustmentsSum.toLocaleString('pl-PL');
+        vacationRemainingSpan.textContent = remaining.toLocaleString('pl-PL');
         setVacationCollapsedSummary({
             remaining,
             used: usedFromCalendar,
@@ -4642,13 +4265,16 @@ ${years.map(y => `
                 <li data-id="${adj.id}">
                     <div class="adjustment-content">
                         <span class="adjustment-date">${formatDateLabel(adj.date, 'Brak daty')}</span>
-                        <span class="adjustment-days">${formatDaysValue(adj.days)}</span>
-                        <span class="adjustment-note">${adj.note || 'Bez notatki'}</span>
+                        <span class="adjustment-days">${adj.days.toLocaleString('pl-PL')} dni</span>
+                        <span class="adjustment-note"></span>
                     </div>
                     <button type="button" class="btn-remove adjustment-remove" data-id="${adj.id}">Usuń</button>
                 </li>`).join('')}</ul>`
             : '<p class="empty-state">Brak korekt urlopu.</p>';
 
+        vacationAdjustmentsDiv.querySelectorAll('.adjustment-note').forEach((el, i) => {
+            el.textContent = adjustments[i].note || 'Bez notatki';
+        });
         renderUsedLeaveList();
     }
 
@@ -4700,8 +4326,9 @@ ${years.map(y => `
             }
         }
         const yearsFromData = getAvailableYears(wszystkieWpisyKalendarza);
-        const yearsFromInvoices = (ostatnieZestawienieMiesieczne.lata || []).map(Number).filter(Number.isFinite);
-        availableSummaryYears = getYearsSortedDesc([...yearsFromData, ...yearsFromInvoices, currentYear]);
+        const yearsFromInvoices = ostatnieZestawienieMiesieczne.lata || [];
+        const planYears = [...ledger().planned.keys()].map(day => Number(day.slice(0, 4)));
+        availableSummaryYears = getYearsSortedDesc([...yearsFromData, ...yearsFromInvoices, ...planYears, currentYear, currentYear + 1]);
         if (!availableSummaryYears.includes(selectedYear)) {
             selectedYear = currentYear;
             persistSelectedYear(selectedYear);
@@ -4907,7 +4534,7 @@ ${years.map(y => `
             const report = computeYearReport({ ...reportData, orders: _wszystkieZleceniaCache });
             if (type === 'summary-csv') exportYearlySummaryCsv(report);
             if (type === 'orders-csv') exportYearlyOrdersCsv(report);
-            if (type === 'pdf') exportYearlyPdf(report);
+            if (type === 'pdf') await exportYearlyPdf(report);
         } catch (error) {
             console.error('[reporting] export failed', error);
             alert('Nie udało się wygenerować raportu. Spróbuj ponownie.');
@@ -6315,8 +5942,7 @@ function buildCanonicalOrders(orders = []) {
     });
 
     const canonical = [];
-    const duplicates = [];
-    groups.forEach((group, identity) => {
+    groups.forEach(group => {
         if (!group.length) return;
         const sortedGroup = group.slice().sort((a, b) => {
             const diff = resolveOrderLastChangeTs(b) - resolveOrderLastChangeTs(a);
@@ -6332,16 +5958,9 @@ function buildCanonicalOrders(orders = []) {
             rootOrderId: leader?.rootOrderId || leader?.id || null,
             historia: mergedHistory
         });
-        if (sortedGroup.length > 1) {
-            duplicates.push({
-                identity,
-                leaderId: leader?.id || null,
-                duplicateIds: sortedGroup.slice(1).map((entry) => entry?.id).filter(Boolean)
-            });
-        }
     });
 
-    return { canonical, duplicates };
+    return canonical;
 }
 
 function createZlecenieListItem(zlecenie, { headerHtml = '', bodyHtml = '', metaHtml = '', actionsHtml = '', status = '' } = {}) {
@@ -6999,100 +6618,19 @@ const applyOrdersData = (orders = [], { render = true } = {}) => {
     const normalizedOrders = Array.isArray(orders)
         ? orders.map(order => normalizeOrderForBilling(order))
         : [];
-    const { canonical: canonicalOrders, duplicates } = buildCanonicalOrders(normalizedOrders);
+    const canonicalOrders = buildCanonicalOrders(normalizedOrders);
     _wszystkieZleceniaCache = canonicalOrders;
     wszystkieZlecenia = canonicalOrders;
-    runSettlementMonthMigrationOnce(canonicalOrders).catch((err) => console.error('[Migracja settlementMonth] Błąd:', err));
-    runOrderIdentityDedupMigrationOnce({ canonicalOrders, duplicates }).catch((err) => console.error('[Migracja deduplikacji zleceń] Błąd:', err));
-    canonicalOrders.forEach((order) => {
-        const needsMigration = !order?.createdOn || (order.status === 'zakończone' && !order?.completedOn);
-        if (!needsMigration || !order?.id) return;
-        const payload = {
-            createdOn: order.createdOn || null,
-            completedOn: order.completedOn || null
-        };
-        updateDoc(doc(db, 'zlecenia', order.id), payload)
-            .catch((error) => console.warn('[Migracja dat zlecenia] Nie udało się zaktualizować', order.id, error));
-    });
     if (render) {
         renderPulpitActiveOrders();
+        renderPulpitTime();
         wyswietlZlecenia();
         renderClientStatsView();
         odswiezPodsumowania();
         renderPulpitWykresy();
         rebuildCalendarDecorations();
         updateUnfinishedSummary();
-        przeprowadzMigracjeStartEnd().catch(err => console.error('[Migracja start/end] Błąd aktualizacji:', err));
     }
-};
-
-const runSettlementMonthMigrationOnce = async (orders = []) => {
-    try {
-        if (localStorage.getItem(BILLING_MONTH_MIGRATION_KEY) === 'done') return;
-    } catch (_) { }
-
-    const updates = [];
-    (orders || []).forEach((order) => {
-        if (!order?.id) return;
-        const completionDate = normalizeDateOnly(order?.completionDate || order?.serviceDate || order?.dataUkonczenia || order?.completedAt || order?.completedOn);
-        const explicitBillingMonth = normalizeMonthKey(order?.settlementMonth || order?.billingMonth);
-        const isClosed = order?.status === 'zakończone' || Boolean(completionDate);
-        if (!isClosed || explicitBillingMonth || !completionDate) return;
-        updates.push(
-            updateDoc(doc(db, 'zlecenia', order.id), { settlementMonth: completionDate.slice(0, 7), billingMonth: completionDate.slice(0, 7) })
-                .catch((error) => console.warn('[Migracja settlementMonth] Nie udało się zaktualizować', order.id, error))
-        );
-    });
-
-    if (updates.length) {
-        await Promise.all(updates);
-    }
-
-    try {
-        localStorage.setItem(BILLING_MONTH_MIGRATION_KEY, 'done');
-    } catch (_) { }
-};
-
-const runOrderIdentityDedupMigrationOnce = async ({ canonicalOrders = [], duplicates = [] } = {}) => {
-    try {
-        if (localStorage.getItem(ORDER_DEDUP_MIGRATION_KEY) === 'done') return;
-    } catch (_) { }
-
-    const updates = [];
-    (canonicalOrders || []).forEach((order) => {
-        if (!order?.id) return;
-        const expectedRoot = String(order.rootOrderId || order.id || '').trim();
-        if (!expectedRoot) return;
-        if (order.rootOrderId !== expectedRoot) {
-            updates.push(
-                updateDoc(doc(db, 'zlecenia', order.id), {
-                    rootOrderId: expectedRoot,
-                    duplicateOfOrderId: null,
-                    isDuplicate: false
-                }).catch((error) => console.warn('[Migracja rootOrderId] Nie udało się zaktualizować', order.id, error))
-            );
-        }
-    });
-
-    (duplicates || []).forEach((entry) => {
-        const leaderId = entry?.leaderId;
-        if (!leaderId) return;
-        (entry?.duplicateIds || []).forEach((duplicateId) => {
-            updates.push(
-                updateDoc(doc(db, 'zlecenia', duplicateId), {
-                    rootOrderId: leaderId,
-                    duplicateOfOrderId: leaderId,
-                    isDuplicate: true
-                }).catch((error) => console.warn('[Migracja duplikatu zlecenia] Nie udało się oznaczyć', duplicateId, error))
-            );
-        });
-    });
-
-    if (updates.length) await Promise.all(updates);
-
-    try {
-        localStorage.setItem(ORDER_DEDUP_MIGRATION_KEY, 'done');
-    } catch (_) { }
 };
 
 const applyActivityData = (entries = [], { render = true, status = 'ready' } = {}) => {
@@ -7169,29 +6707,6 @@ function nasluchujNaZlecenia() {
         applyOrdersData(orders);
         fillNotesOrderFilter();
     });
-}
-
-let migracjaStartEndWykonana = false;
-
-async function przeprowadzMigracjeStartEnd() {
-    if (migracjaStartEndWykonana) return;
-    migracjaStartEndWykonana = true;
-    const aktualizacje = [];
-    for (const zlecenie of _wszystkieZleceniaCache) {
-        const payload = {};
-        if (!zlecenie.createdDate) payload.createdDate = normalizeDateOnly(zlecenie.createdAt) || formatDateForStorage(new Date());
-        if (!zlecenie.startDate) payload.startDate = normalizeDateOnly(zlecenie.startAt || zlecenie.createdAt) || null;
-        if (!zlecenie.completionDate && zlecenie.status === 'zakończone') payload.completionDate = normalizeDateOnly(zlecenie.serviceDate || zlecenie.dataUkonczenia || zlecenie.completedAt) || null;
-        if (Object.keys(payload).length > 0) {
-            aktualizacje.push(
-                updateDoc(doc(db, "zlecenia", zlecenie.id), payload)
-                    .catch(err => console.error('[Migracja start/end 2024-05] Nie udało się zaktualizować', zlecenie.id, err))
-            );
-        }
-    }
-    if (aktualizacje.length > 0) {
-        await Promise.all(aktualizacje);
-    }
 }
 
 async function dodajZlecenie(event) {
@@ -9313,7 +8828,6 @@ async function obslugaListyCzesci(event) {
     }
 
     if (summaryBillingModeSelect) {
-        summaryBillingMode = 'calendar';
         summaryBillingModeSelect.value = 'calendar';
         summaryBillingModeSelect.disabled = true;
         summaryBillingModeSelect.title = 'Tryb rozliczania został ujednolicony.';
@@ -9321,8 +8835,10 @@ async function obslugaListyCzesci(event) {
 
     if (vacationAllowanceSaveBtn) {
         vacationAllowanceSaveBtn.addEventListener('click', async () => {
-            const totalDays = Number(vacationAllowanceInput?.value) || DEFAULT_VACATION_ALLOWANCE;
+            if (!vacationAllowanceInput.reportValidity()) return;
+            const totalDays = Number(vacationAllowanceInput.value);
             await setVacationAllowance(selectedYear, totalDays);
+            document.getElementById('pool-editor').hidden = true;
             await renderVacationSummary();
         });
     }
@@ -9421,7 +8937,7 @@ async function obslugaListyCzesci(event) {
     });
 
     document.addEventListener('keydown', (event) => {
-        if (event.key !== 'Escape') return;
+        if (event.key !== 'Escape' || document.getElementById('leave-dialog').open) return;
         closeMagazynRowMenu();
         const openModalItem = [...trackedModals].reverse().find((modal) => modal && modal.style.display === 'block');
         if (openModalItem === notesModal) {
@@ -9433,69 +8949,13 @@ async function obslugaListyCzesci(event) {
         }
     });
 
-    if (vacationTabs) {
-        setActiveVacationTab(readVacationTabFromStorage());
-        vacationTabs.addEventListener('click', (event) => {
-            const tabBtn = event.target.closest('[data-vacation-tab]');
-            if (!tabBtn) return;
-            setActiveVacationTab(tabBtn.dataset.vacationTab);
-        });
-    }
-
-    if (plannedLeaveCancelBtn) {
-        plannedLeaveCancelBtn.addEventListener('click', () => {
-            clearPlannedLeaveForm();
-        });
-    }
-
-    if (plannedLeaveForm) {
-        setPlannedLeaveFormState(null);
-        plannedLeaveForm.addEventListener('submit', async (event) => {
-            event.preventDefault();
-            const startDate = plannedLeaveStartInput?.value || '';
-            const endDate = plannedLeaveEndInput?.value || '';
-            const startParsed = toDateSafe(startDate);
-            const endParsed = toDateSafe(endDate);
-            const leaveDaysRaw = normalizeHalfDayValue(plannedLeaveDaysInput?.value, { min: 0, fallback: 0 });
-            if (!startParsed || !endParsed) { alert('Wybierz poprawny zakres dat.'); return; }
-            if (startParsed > endParsed) { alert('Data końcowa nie może być wcześniejsza niż początkowa.'); return; }
-            if (plannedLeaveDaysInput?.value && (!Number.isFinite(leaveDaysRaw) || leaveDaysRaw <= 0)) { alert('Podaj poprawną liczbę dni urlopu (np. 0.5).'); return; }
-            const payload = {
-                year: Number(selectedYear),
-                startDate,
-                endDate,
-                type: plannedLeaveTypeSelect?.value || 'Urlop planowany',
-                note: plannedLeaveNoteInput?.value || '',
-                leaveDays: plannedLeaveDaysInput?.value ? leaveDaysRaw : null
-            };
-            if (plannedLeaveEditId) {
-                await updateDoc(doc(db, 'plannedLeave', plannedLeaveEditId), {
-                    ...payload,
-                    updatedAt: serverTimestamp()
-                });
-            } else {
-                await addDoc(getPlannedLeaveCollection(), { ...payload, createdAt: serverTimestamp() });
-            }
-            clearPlannedLeaveForm();
-            await renderVacationSummary();
-        });
-    }
-
-    if (plannedLeaveList) {
-        plannedLeaveList.addEventListener('click', async (event) => {
-            const btn = event.target.closest('[data-action]');
-            if (!btn?.dataset?.id) return;
-            const entry = plannedLeaveEntries.find(item => item.id === btn.dataset.id);
-            if (!entry) return;
-            if (btn.dataset.action === 'edit') {
-                setPlannedLeaveFormState(entry);
-            } else if (btn.dataset.action === 'delete') {
-                if (!confirm('Usunąć zaplanowany urlop?')) return;
-                await deleteDoc(doc(db, 'plannedLeave', entry.id));
-                await renderVacationSummary();
-            }
-        });
-    }
+    document.getElementById('new-plan').onclick = () => planner.open();
+    document.getElementById('day-plan').onclick = () => planner.open(null, kalendarzForm['kalendarz-data'].value);
+    document.getElementById('pool-edit').onclick = () => {
+        const editor = document.getElementById('pool-editor');
+        editor.hidden = !editor.hidden;
+        if (!editor.hidden) vacationAllowanceInput.focus();
+    };
 
     if (financeView) {
         financeView.addEventListener('submit', async (event) => {
@@ -10182,7 +9642,6 @@ async function obslugaListyCzesci(event) {
         renderMagazynWModalu();
         await odswiezPodsumowania();
         renderPulpit();
-        przeprowadzMigracjeStartEnd().catch(err => console.error('[Migracja start/end] Błąd aktualizacji:', err));
     };
 
     const initModules = () => {
@@ -10206,6 +9665,7 @@ async function obslugaListyCzesci(event) {
     const bootstrapApp = async () => {
         const initialData = await loadInitialData();
         aggregateInitialData(initialData);
+        listenForPlans();
         await renderInitialViews(initialData);
         bootstrapReady = true;
         if (pendingDayEntries) {

@@ -196,7 +196,7 @@ export const normalizeOrderForBilling = (order = {}) => {
   const createdOn = resolveOrderCreatedOn(order);
   const completionDate = resolveOrderCompletedOn(order);
   const settlementMonth = resolveOrderSettlementMonth(order);
-  const canonicalInvoicedHours = resolveCanonicalInvoicedHours(order);
+  const canonicalInvoicedHours = getOrderInvoicedHours(order);
   return {
     ...order,
     status: normalizeOrderStatus(order?.status),

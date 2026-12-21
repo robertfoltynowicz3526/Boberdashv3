@@ -1,16 +1,21 @@
+import { isOrderClosed, getOrderInvoicedHours, resolveOrderCompletedOn } from '../orders/invoiceStats.js';
+import { absorption, normHours } from '../calendar/workCalendar.js';
 import { computeDayTotals } from '../calendar/computeDayTotals.js';
 
-export function aggregateTimeStats(dayKeys, readDay = computeDayTotals) {
+export function aggregateTimeStats(dayKeys, readDay = computeDayTotals, invoiceHours = null) {
   const sum = { work: 0, drive: 0, billed: 0, over: 0 };
-  for (const day of dayKeys) {
-    const { totals, isLeave } = readDay(day);
-    if (isLeave) continue;
+  const dates = [...dayKeys];
+  for (const day of dates) {
+    const { totals, isLeave, partialLeave } = readDay(day);
+    if (isLeave && !partialLeave) continue;
     sum.work += totals.work;
     sum.drive += totals.drive;
     sum.billed += totals.billed;
     sum.over += totals.over;
   }
-  return { ...sum, absorption: sum.work > 0 ? (sum.billed / sum.work) * 100 : 0 };
+  const norm = normHours(dates);
+  const billed = invoiceHours ?? sum.billed;
+  return { ...sum, billed, norm, monthly: invoiceHours !== null, absorption: absorption(billed, norm) };
 }
 
 function orderCreatedTime(order) {
@@ -36,4 +41,17 @@ export function buildRecentActiveOrders(orders, clients, machines) {
         machine: [machine?.typMaszyny, machine?.model].filter(Boolean).join(' ') || order.machineModelText || 'Brak maszyny',
       };
     });
+}
+
+export function unbilledOrders(orders, ordersByDay, start, today) {
+  const active = new Set();
+  for (const [day, entries] of ordersByDay) {
+    if (day < start || day >= today) continue;
+    for (const entry of entries) active.add(entry.orderId || entry.zlecenieId || entry.id);
+  }
+  return orders.filter(order => {
+    if (!active.has(order.id) || !isOrderClosed(order)) return false;
+    const completed = resolveOrderCompletedOn(order);
+    return (!completed || (completed >= start && completed < today)) && getOrderInvoicedHours(order) <= 0;
+  }).map(order => order.id);
 }

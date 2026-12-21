@@ -1,3 +1,4 @@
+import { uniqueEntries } from './entries.js';
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const normalizeDayKey = (value, context = '') => {
@@ -42,32 +43,7 @@ export const resolveManualBilled = (dayDoc = {}, hasLinkedOrders = false) => {
   return hasLinkedOrders ? 0 : parsePlNumber(dayDoc.billed ?? dayDoc.fakturowane ?? 0);
 };
 
-const buildOrderKey = (order) => {
-  if (!order) return '';
-  const entryId = order?.entryId ?? order?.id ?? null;
-  if (entryId != null) return String(entryId);
-  const orderId = order?.orderId ?? order?.zlecenieId ?? '';
-  const client = order?.clientName ?? order?.klientNazwa ?? '';
-  const work = parsePlNumber(order?.work ?? 0);
-  const drive = parsePlNumber(order?.drive ?? 0);
-  const billed = parsePlNumber(order?.billed ?? 0);
-  const over = parsePlNumber(order?.over ?? 0);
-  return [orderId, client, work, drive, billed, over].join('|');
-};
-
-const dedupeOrders = (ordersForDay = []) => {
-  const seen = new Set();
-  const deduped = [];
-  ordersForDay.forEach((order) => {
-    const key = buildOrderKey(order);
-    if (!key || seen.has(key)) return;
-    seen.add(key);
-    deduped.push(order);
-  });
-  return deduped;
-};
-
-const sumOrderContributions = (ordersForDay = []) =>
+export const sumOrderContributions = (ordersForDay = []) =>
   ordersForDay.reduce(
     (acc, order) => {
       acc.work += parsePlNumber(order?.work ?? 0);
@@ -79,9 +55,9 @@ const sumOrderContributions = (ordersForDay = []) =>
     { work: 0, drive: 0, billed: 0, over: 0 }
   );
 
-const computeFinalTotals = (fromClients, fromManual) => ({
+export const computeFinalTotals = (fromClients, fromManual) => ({
   work: fromClients.work + (fromClients.work === 0 ? fromManual.work : 0),
-  drive: fromClients.drive + (fromClients.drive === 0 ? fromManual.drive : 0),
+  drive: fromClients.drive + fromManual.drive,
   billed: fromClients.billed + (fromClients.billed === 0 ? fromManual.billed : 0),
   over: fromClients.over + (fromClients.over === 0 ? fromManual.over : 0),
 });
@@ -123,7 +99,7 @@ export const computeDayTotals = (dayStr) => {
   const isLeave = Boolean(leaveKind);
 
   const totalsFromManual = readManualTotals(manualDayDoc);
-  const uniqueOrders = dedupeOrders(ordersForDay);
+  const uniqueOrders = uniqueEntries(ordersForDay, key);
   const totalsFromClients = sumOrderContributions(uniqueOrders);
   const totals = computeFinalTotals(totalsFromClients, totalsFromManual);
 
@@ -145,7 +121,7 @@ export const computeDayTotals = (dayStr) => {
     });
   }
 
-  return { totals, isLeave, hasData, leaveKind };
+  return { totals, isLeave, hasData, leaveKind, partialLeave: leaveKind === 'URL' && manualDayDoc.leaveAmount === 0.5 };
 };
 
 export const aggregateDayData = (dayStr) => {

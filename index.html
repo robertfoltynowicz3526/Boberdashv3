@@ -424,7 +424,7 @@
                             <h3>Podsumowanie roczne</h3>
                             <div class="summary-annual-mode">
                                 <label for="summary-billing-mode">Wyfakturowane:</label>
-                                <select id="summary-billing-mode"><option value="calendar">Zlecenia + ewidencja</option></select>
+                                <select id="summary-billing-mode"><option value="calendar">Zakończone zlecenia</option></select>
                             </div>
                             <div class="export-menu">
                                 <button type="button" id="annual-summary-export" class="export-trigger" data-export-year="" aria-haspopup="true" aria-expanded="false">
@@ -458,84 +458,22 @@
                         </div>
                     </div>
                     <div id="vacation-section-content" hidden>
-                    <div class="vacation-allowance">
-                        <label for="vacation-allowance-input">Pula urlopu (dni) na rok</label>
-                        <div class="vacation-allowance-row">
-                            <input type="number" id="vacation-allowance-input" min="0" step="1" value="26" inputmode="numeric">
-                            <button type="button" id="vacation-allowance-save">Zapisz pulę</button>
-                        </div>
+                    <div class="leave-stats">
+                        <div>Pozostało<strong id="vacation-remaining">0</strong></div>
+                        <div>Wykorzystano<strong id="vacation-used">0</strong></div>
+                        <div>Zaplanowano<strong id="planned-leave-total">0</strong></div>
+                        <div>Pula roczna <button id="pool-edit" aria-label="Edytuj pulę">✎</button><strong id="pool-total">26</strong></div>
                     </div>
-                    <div class="vacation-stats" aria-label="Podsumowanie urlopu">
-                        <div class="vacation-stat-chip vacation-stat-chip--remaining">
-                            <span class="label">Pozostało</span>
-                            <strong id="vacation-remaining">0</strong>
-                            <span class="unit">dni</span>
-                        </div>
-                        <div class="vacation-stat-chip">
-                            <span class="label">Wykorzystany</span>
-                            <strong id="vacation-used">0</strong>
-                            <span class="unit">dni</span>
-                        </div>
-                        <div class="vacation-stat-chip">
-                            <span class="label">Zaplanowany</span>
-                            <strong id="planned-leave-total">0</strong>
-                            <span class="unit">dni</span>
-                        </div>
-                        <div class="vacation-stat-chip">
-                            <span class="label">Korekty ręczne</span>
-                            <strong id="vacation-adjustments-total">0</strong>
-                            <span class="unit">dni</span>
-                        </div>
+                    <div class="leave-meter"><span id="bar-used"></span><span id="bar-planned"></span></div>
+                    <div id="pool-editor" hidden>
+                        <label>Pula roczna <input type="number" id="vacation-allowance-input" required min="0" step="0.5"></label>
+                        <button id="vacation-allowance-save">Zapisz pulę</button>
                     </div>
-                    <div class="vacation-tabs" id="vacation-tabs">
-                        <button type="button" class="vacation-tab is-active" data-vacation-tab="used">Wykorzystany</button>
-                        <button type="button" class="vacation-tab" data-vacation-tab="planned">Zaplanowany</button>
-                    </div>
-                    <div class="vacation-tab-panels">
-                        <section class="vacation-tab-panel is-active" data-vacation-panel="used">
-                            <h4>Wykorzystane dni urlopu (z kalendarza)</h4>
-                            <div id="vacation-used-list" class="vacation-used-list"></div>
-                        </section>
-                        <section class="vacation-tab-panel" data-vacation-panel="planned">
-                            <div class="vacation-panel-card">
-                                <h4>Zaplanowany urlop</h4>
-                                <form id="planned-leave-form" class="planned-leave-form">
-                                    <div class="planned-leave-grid">
-                                        <div class="field-group">
-                                            <label for="planned-leave-start">Od</label>
-                                            <input type="date" id="planned-leave-start" required>
-                                        </div>
-                                        <div class="field-group">
-                                            <label for="planned-leave-end">Do</label>
-                                            <input type="date" id="planned-leave-end" required>
-                                        </div>
-                                        <div class="field-group">
-                                            <label for="planned-leave-type">Typ</label>
-                                            <select id="planned-leave-type">
-                                                <option value="Urlop planowany">Urlop planowany</option>
-                                            </select>
-                                        </div>
-                                        <div class="field-group field-group--full">
-                                            <label for="planned-leave-note">Notatka</label>
-                                            <input type="text" id="planned-leave-note" placeholder="Opcjonalna notatka">
-                                        </div>
-                                        <div class="field-group planned-leave-days-field">
-                                            <label for="planned-leave-days">Liczba dni (opcjonalnie)</label>
-                                            <input type="number" id="planned-leave-days" min="0.5" step="0.5" inputmode="decimal" placeholder="np. 0.5">
-                                        </div>
-                                        <div class="planned-leave-actions">
-                                            <button type="button" id="planned-leave-cancel" class="btn-secondary">Anuluj</button>
-                                            <button type="submit" id="planned-leave-submit">Dodaj plan</button>
-                                        </div>
-                                    </div>
-                                </form>
-                                <div class="planned-leave-summary">Zaplanowano: <strong id="planned-leave-total-panel">0</strong> dni</div>
-                                <div id="planned-leave-list" class="planned-leave-list"></div>
-                            </div>
-                        </section>
-                    </div>
-                    <div class="vacation-panel-card vacation-panel-card--adjustments">
-                        <h4>Korekta urlopu</h4>
+                    <div class="plan-head"><h3>Plany urlopowe</h3><button id="new-plan">+ Zaplanuj urlop</button></div>
+                    <div class="plan-row plan-labels"><span>Termin</span><span>Liczba dni</span><span>Notatka</span></div>
+                    <div id="planned-leave-list"></div>
+                    <details class="leave-fold"><summary>Wykorzystane dni</summary><div id="vacation-used-list"></div></details>
+                    <details class="leave-fold"><summary>Korekty urlopu · <span id="vacation-adjustments-total"></span> dni</summary>
                         <form id="vacation-adjustment-form" class="vacation-adjustment-form">
                             <div class="vacation-adjustment-grid">
                                 <div class="field-group">
@@ -555,8 +493,8 @@
                                 </div>
                             </div>
                         </form>
-                    </div>
                     <div id="vacation-adjustments" class="vacation-adjustments"></div>
+                    </details>
                     </div>
                 </div>
                 <div class="summary-card" id="sum-l4" role="tabpanel" aria-labelledby="summary-tab-l4" data-summary-panel="l4" hidden>
@@ -651,7 +589,7 @@
                 </section>
                 <section class="calendar-day-form__section calendar-day-form__section--status">
                     <div class="calendar-day-form__section-header">
-                        <h4>Status dnia</h4>
+                        <h4>Status dnia</h4><button type="button" class="btn-secondary btn-small" id="day-plan">Zaplanuj urlop</button>
                     </div>
                     <p class="field-hint">Status dnia wpływa na podsumowania i saldo roczne.</p>
                     <div class="day-status">
@@ -1215,5 +1153,28 @@
              <div id="machine-history-list"></div>
         </div>
     </div>
+  <dialog id="leave-dialog" aria-labelledby="leave-heading">
+        <form id="leave-form">
+            <fieldset>
+                <div class="plan-head"><h2 id="leave-heading">Zaplanuj urlop</h2><button type="button" id="leave-close" aria-label="Zamknij">×</button></div>
+                <div class="leave-modes"><button type="button" id="leave-range">Zakres dat</button><button type="button" id="leave-single">Pojedyncze dni</button></div>
+                <div class="leave-columns">
+                    <section>
+                        <div class="plan-head"><button type="button" id="leave-prev" aria-label="Poprzedni miesiąc">‹</button><strong id="leave-month"></strong><button type="button" id="leave-next" aria-label="Następny miesiąc">›</button></div>
+                        <div class="leave-week"><span>Pn</span><span>Wt</span><span>Śr</span><span>Cz</span><span>Pt</span><span>So</span><span>Nd</span></div>
+                        <div id="leave-grid"></div>
+                        <small id="leave-hint"></small>
+                    </section>
+                    <section><div class="plan-head"><strong>Wybrane dni</strong><button type="button" id="leave-clear">Wyczyść</button></div>
+                        <div id="leave-selection"></div>
+                        <label hidden>Typ urlopu<input id="planned-leave-type"></label>
+                        <label>Notatka<input id="planned-leave-note" placeholder="Opcjonalnie"></label>
+                    </section>
+                </div>
+                <div id="leave-warning" role="alert"></div>
+                <div class="plan-head"><div aria-live="polite"><strong id="leave-count"></strong><div id="leave-after"></div></div><button id="planned-leave-submit" type="submit">Zapisz plan</button></div>
+            </fieldset>
+        </form>
+    </dialog>
   </body>
 </html>

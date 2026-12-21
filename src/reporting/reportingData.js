@@ -1,3 +1,5 @@
+import { manualDrive, dayLinks } from '../calendar/entries.js';
+import { amount } from '../calendar/leave.js';
 import { collection, query, orderBy, startAt, endBefore, getDocs } from "firebase/firestore";
 
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -33,6 +35,7 @@ const normalizeLeaveKind = (value) => {
   if (upper === 'BRAK' || upper === 'NONE') return null;
   if (upper === 'URL' || upper === 'URLOP') return 'URL';
   if (upper === 'WOLNE') return 'WOLNE';
+  if (upper === 'SZKOLENIE') return upper;
   if (upper === 'L4') return 'L4';
   if (upper === 'SWIETO' || upper === 'ŚWIĘTO') return 'SWIETO';
   return null;
@@ -50,35 +53,10 @@ const normalizeDayFlags = (flags = {}, leaveKind = null) => {
 
 const readManualTotals = (dayDoc = {}) => ({
   work: parsePlNumber(dayDoc?.work ?? dayDoc?.praca ?? 0),
-  drive: parsePlNumber(dayDoc?.drive ?? dayDoc?.jazda ?? 0),
+  drive: manualDrive(dayDoc),
   billed: parsePlNumber(dayDoc?.billed ?? dayDoc?.fakturowane ?? 0),
   over: parsePlNumber(dayDoc?.nadgodziny ?? dayDoc?.over ?? 0),
 });
-
-const buildOrderKey = (order) => {
-  if (!order) return '';
-  const entryId = order?.entryId ?? order?.id ?? null;
-  if (entryId != null) return String(entryId);
-  const orderId = order?.orderId ?? order?.zlecenieId ?? '';
-  const client = order?.clientName ?? order?.klientNazwa ?? '';
-  const work = parsePlNumber(order?.work ?? 0);
-  const drive = parsePlNumber(order?.drive ?? 0);
-  const billed = parsePlNumber(order?.billed ?? order?.fakturowane ?? 0);
-  const over = parsePlNumber(order?.over ?? 0);
-  return [orderId, client, work, drive, billed, over].join('|');
-};
-
-const dedupeOrders = (orders = []) => {
-  const seen = new Set();
-  const deduped = [];
-  orders.forEach((order) => {
-    const key = buildOrderKey(order);
-    if (!key || seen.has(key)) return;
-    seen.add(key);
-    deduped.push(order);
-  });
-  return deduped;
-};
 
 const resolveClientName = (orderId, entryClientName, orderIndex, resolver) => {
   if (entryClientName) return entryClientName;
@@ -90,47 +68,25 @@ const resolveClientName = (orderId, entryClientName, orderIndex, resolver) => {
   return order?.klientNazwa || orderId || 'Zlecenie';
 };
 
-const readOrderEntries = (dayDoc = {}, orderIndex, resolver) => {
-  let entries = Array.isArray(dayDoc?.zleceniaPowiazane)
-    ? dayDoc.zleceniaPowiazane
-    : Array.isArray(dayDoc?.powiazane)
-      ? dayDoc.powiazane
-      : [];
+const readOrderEntries = (day, date, index, resolver) =>
+  dayLinks(day, date).map(entry => ({
+    entryId: entry.entryId,
+    orderId: entry.zlecenieId,
+    clientName: resolveClientName(entry.zlecenieId, entry.klientNazwa, index, resolver),
+    work: entry.work, over: entry.over, drive: entry.jazda, billed: entry.fakturowane
+  }));
 
-  if (!entries.length && dayDoc?.zlecenieId) {
-    entries = [{
-      zlecenieId: dayDoc.zlecenieId,
-      klientNazwa: dayDoc.klientNazwa,
-      fakturowane: parsePlNumber(dayDoc?.invoicedForOrderHours ?? dayDoc?.fakturowaneDlaZlecenia ?? dayDoc?.fakturowane ?? dayDoc?.billed ?? 0)
-    }];
-  }
-
-  const mapped = entries.map((entry) => {
-    const orderId = entry?.zlecenieId ?? entry?.orderId ?? dayDoc?.zlecenieId ?? null;
-    const clientName = resolveClientName(orderId, entry?.klientNazwa ?? entry?.clientName ?? null, orderIndex, resolver);
-    return {
-      orderId,
-      clientName,
-      work: parsePlNumber(entry?.work ?? entry?.praca ?? 0),
-      drive: parsePlNumber(entry?.drive ?? entry?.jazda ?? 0),
-      billed: parsePlNumber(entry?.invoicedForOrderHours ?? entry?.fakturowaneDlaZlecenia ?? entry?.fakturowane ?? entry?.billed ?? 0),
-      over: parsePlNumber(entry?.over ?? entry?.nadgodziny ?? 0)
-    };
-  });
-
-  return dedupeOrders(mapped);
-};
-
-const normalizeDayDoc = (dayStr, rawDoc = {}, orderIndex, resolver) => {
+export const normalizeDayDoc = (dayStr, rawDoc = {}, orderIndex, resolver) => {
   const leaveKindRaw = normalizeLeaveKind(rawDoc?.leaveKind ?? rawDoc?.dayLeave ?? null);
   const flags = normalizeDayFlags(rawDoc?.flags ?? {}, leaveKindRaw);
-  const leaveKind = leaveKindRaw || (flags.urlop ? 'URL' : flags.l4 ? 'L4' : flags.swieto ? 'SWIETO' : flags.wolne ? 'WOLNE' : null);
+  const leaveKind = leaveKindRaw || (flags.urlop ? 'URL' : flags.l4 ? 'L4' : flags.swieto ? 'SWIETO' : flags.wolne ? 'WOLNE' : rawDoc.flags?.szkolenie ? 'SZKOLENIE' : null);
   return {
     dayStr,
+    leaveAmount: leaveKind === 'URL' ? amount(rawDoc.leaveAmount) : 0,
     manual: readManualTotals(rawDoc),
     leaveKind,
     flags,
-    orders: readOrderEntries(rawDoc, orderIndex, resolver),
+    orders: readOrderEntries(rawDoc, dayStr, orderIndex, resolver),
     note: rawDoc?.notatka || ''
   };
 };

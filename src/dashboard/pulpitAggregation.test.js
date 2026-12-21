@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { aggregateTimeStats, buildRecentActiveOrders } from './pulpitAggregation.js';
 
-test('totals include only the selected days with time, and absorption uses their billed and work hours', () => {
+test('totals include only the selected days with time, and absorption uses the full statutory norm', () => {
   const days = new Map([
     ['2026-11-16', { totals: { work: 8, drive: 2, billed: 6, over: 1 } }],
     ['2026-11-17', { totals: { work: 4, drive: 1, billed: 3, over: 0 } }],
@@ -11,10 +11,10 @@ test('totals include only the selected days with time, and absorption uses their
   ]);
   const readDay = day => days.get(day);
   assert.deepEqual(aggregateTimeStats(['2026-11-16', '2026-11-17', '2026-11-18'], readDay), {
-    work: 12, drive: 3, billed: 9, over: 1, absorption: 75,
+    work: 12, drive: 3, billed: 9, over: 1, absorption: 37.5, norm: 24, monthly: false,
   });
   assert.deepEqual(aggregateTimeStats(days.keys(), readDay), {
-    work: 16, drive: 5, billed: 10, over: 1, absorption: 62.5,
+    work: 16, drive: 5, billed: 10, over: 1, absorption: 10 / 24 * 100, norm: 24, monthly: false,
   });
 });
 

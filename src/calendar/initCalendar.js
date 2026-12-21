@@ -216,6 +216,13 @@ const renderDayCellDecorations = (cellEl, dayKey, decorations, extraDayCellDidMo
   const leave = decorations.leaveByDay?.[dayKey];
   const planned = decorations.plannedLeaveByDay?.[dayKey];
 
+  if (planned) {
+    const marker = document.createElement('div');
+    marker.className = 'cell-planned-leave';
+    marker.title = 'Zaplanowany urlop';
+    cellEl.appendChild(marker);
+  }
+
   if (leave) {
     const label =
       leave === 'L4' ? 'L4' :
@@ -231,13 +238,6 @@ const renderDayCellDecorations = (cellEl, dayKey, decorations, extraDayCellDidMo
     cellEl.appendChild(big);
     if (typeof extraDayCellDidMount === 'function' && arg) extraDayCellDidMount(arg);
     return;
-  }
-
-  if (planned) {
-    const marker = document.createElement('div');
-    marker.className = 'cell-planned-leave';
-    marker.title = 'Zaplanowany urlop';
-    cellEl.appendChild(marker);
   }
 
   const summary = decorations.summaryByDay?.[dayKey];

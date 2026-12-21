@@ -1,13 +1,6 @@
+import { dayLinks, manualDrive } from './entries.js';
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH_RE = /^\d{4}-\d{2}$/;
-
-const toNumber = (value) => {
-  if (value == null || value === '') return 0;
-  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
-  const normalized = String(value).trim().replace(/\s/g, '').replace(',', '.');
-  const parsed = Number(normalized);
-  return Number.isFinite(parsed) ? parsed : 0;
-};
 
 const resolveDayKey = (value) => {
   if (!value) return '';
@@ -24,38 +17,15 @@ const resolveDayKey = (value) => {
 };
 
 const resolveMonthKey = (entry = {}) => {
+  const date = resolveDayKey(entry.date || entry.id || entry.day);
+  if (date) return date.slice(0, 7);
   const directMonth = String(entry?.monthKey || entry?.billingMonth || '').trim();
   if (MONTH_RE.test(directMonth)) return directMonth;
-  const dayKey = resolveDayKey(entry?.date || entry?.id || entry?.day);
-  return dayKey ? dayKey.slice(0, 7) : '';
+  return '';
 };
 
-const readManualDriveHours = (entry = {}) =>
-  toNumber(
-    entry?.drive
-    ?? entry?.jazda
-    ?? entry?.driveHours
-    ?? entry?.czasJazdy
-    ?? entry?.czas_jazdy
-  );
-
-const readLinkedDriveHours = (entry = {}) => {
-  const links = Array.isArray(entry?.zleceniaPowiazane)
-    ? entry.zleceniaPowiazane
-    : Array.isArray(entry?.powiazane)
-      ? entry.powiazane
-      : [];
-  return links.reduce((acc, linked) => acc + toNumber(
-    linked?.driveForOrderHours
-    ?? linked?.czasJazdyDlaZlecenia
-    ?? linked?.driveHours
-    ?? linked?.czasJazdy
-    ?? linked?.drive
-    ?? linked?.jazda
-  ), 0);
-};
-
-export const readEntryDriveHours = (entry = {}) => readManualDriveHours(entry) + readLinkedDriveHours(entry);
+export const readEntryDriveHours = (entry = {}) =>
+  dayLinks(entry).reduce((sum, link) => sum + link.jazda, manualDrive(entry));
 
 export const aggregateMonthlyDriveHours = (entries = []) => {
   const totals = new Map();

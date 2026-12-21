@@ -86,6 +86,7 @@ export const buildDayDetailsModel = ({
   const orderItems = (orders || []).map((order, index) => {
     const billed = Number(order?.billed || 0) || 0;
     return {
+      entryId: order?.entryId,
       id: order?.orderId || `${dayKey || 'day'}-${index}`,
       orderId: order?.orderId || null,
       clientName: order?.clientName || order?.orderId || 'Zlecenie',

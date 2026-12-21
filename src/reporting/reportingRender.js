@@ -30,7 +30,7 @@ const downloadBlob = (blob, filename) => {
   URL.revokeObjectURL(link.href);
 };
 
-const buildSummaryRows = ({ months = [], yearlyTotals }) => {
+export const buildSummaryRows = ({ months = [], yearlyTotals }) => {
   const summaryRows = months.map((month) => ({
     'Miesiąc': month.monthKey,
     'Praca(h)': formatNumber(month.totals.work),
@@ -112,7 +112,9 @@ const drawTable = (doc, { startY, columns, rows }) => {
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const tableWidth = pageWidth - margin * 2;
-  const colWidths = columns.map((col) => col.width || tableWidth / columns.length);
+  const fixedWidth = columns.reduce((sum, column) => sum + (column.width || 0), 0);
+  const flexible = columns.filter(column => !column.width).length;
+  const colWidths = columns.map(column => column.width || (tableWidth - fixedWidth) / flexible);
   const rowHeight = 18;
   let y = startY;
 
@@ -167,13 +169,19 @@ const buildClientSummaryRows = (clientTotals = []) => {
   return [...top, { clientName: 'Pozostali', totals: rest }];
 };
 
-export const exportYearlyPdf = ({ year, months = [], yearlyTotals, clientTotals = [] }) => {
+export const exportYearlyPdf = async ({ year, months = [], yearlyTotals, clientTotals = [] }) => {
   const jsPDF = window?.jspdf?.jsPDF;
   if (!jsPDF) {
     alert('Eksport PDF jest niedostępny (brak biblioteki).');
     return;
   }
+  const response = await fetch(new URL('../assets/report/DejaVuSans-Latin.ttf', import.meta.url));
+  if (!response.ok) throw new Error('Nie można załadować czcionki raportu.');
+  const bytes = new Uint8Array(await response.arrayBuffer());
   const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+  doc.addFileToVFS('DejaVuSans.ttf', btoa(String.fromCharCode(...bytes)));
+  doc.addFont('DejaVuSans.ttf', 'DejaVuSans', 'normal');
+  doc.setFont('DejaVuSans');
   const margin = 40;
   let y = margin;
 
