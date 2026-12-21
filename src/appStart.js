@@ -1,4 +1,4 @@
-import { absorption, annualAbsorption, dateKey, monthNorm, quarterlyBonus } from './calendar/workCalendar.js';
+import { absorption, annualAbsorption, dateKey, monthDays, monthNorm, quarterlyBonus } from './calendar/workCalendar.js';
 import { dayLinks, linkId, manualDrive } from './calendar/entries.js';
 import { amount as parseLeaveAmount, planConflicts, yearPlans, balance, checklistDays, checklistStart, countBusinessDaysInclusive, leaveLedger, missingDay, overduePlans } from './calendar/leave.js';
 import { mountPlanner } from './calendar/planner.js';
@@ -19,10 +19,14 @@ import { computeYearReport } from './reporting/reportingAggregation.js';
 import { exportYearlyOrdersCsv, exportYearlyPdf, exportYearlySummaryCsv } from './reporting/reportingRender.js';
 import { createNotesDataLayer, mapNoteDoc, NOTE_LINK_TYPES } from './notes/notesData.js';
 import { buildNotesViewModel, buildNoteOrderOptionsModel, filterNoteOrderOptions } from './notes/notesAggregation.js';
-import { buildNoteTxt, renderNotesListView } from './notes/notesRender.js';
-import { unbilledOrders, aggregateTimeStats, buildRecentActiveOrders } from './dashboard/pulpitAggregation.js';
+import { buildNoteTxt, renderNotesListView, noteFragment } from './notes/notesRender.js';
+import { unbilledOrders, aggregateTimeStats } from './dashboard/pulpitAggregation.js';
 import { renderTimeStats } from './dashboard/timeStatsRender.js';
-import { renderInvoiceHoursChart } from './components/invoiceHoursChart.js';
+import { mountPickers, setPeriod } from './components/pickers.js';
+import { displayBilling, shiftMonth as shiftMonthKey, monthName, trend, dashboardOrders, progress, serviceHistory, reading, completed, started, machineLabel, partsLabel, orderType } from './components/serviceModel.js';
+import { renderTimeline, renderProgress, renderRecent, renderPins } from './components/serviceRender.js';
+import { num, hours, icon, machineIcon, dateLabel, meter, esc, pinButton } from './components/ui.js';
+import { chartHTML } from './components/invoiceHoursChart.js';
 import { normalizeDateOnly } from './orders/orderDates.js';
 import { buildOrderTimeIndex, getOrderTime, ORDER_TIME_LABEL } from './orders/orderTimeEntries.js';
 import {
@@ -301,15 +305,6 @@ function initializeApp() {
         const endKey = `${year + 1}-01-01`;
         return { startKey, endKey };
     };
-    function ymFromMonthInput() {
-        const el = document.getElementById('miesiac-summary');
-        if (el && el.value) {
-            const [y, m] = el.value.split('-').map(Number);
-            return { y, m };
-        }
-        const d = new Date();
-        return { y: d.getFullYear(), m: d.getMonth() + 1 };
-    }
     function lastMonthsInclusive(y, m, n = 4) {
         const out = [];
         for (let i = n - 1; i >= 0; i--) {
@@ -317,29 +312,6 @@ function initializeApp() {
             out.push({ y: d.getFullYear(), m: d.getMonth() + 1 });
         }
         return out;
-    }
-    function getFHfromSummary(y, m) {
-        const key = makeMonthKey(y, m);
-        return ostatnieZestawienieMiesieczne.miesiace.find(row => row.miesiac === key)?.billed ?? 0;
-    }
-    function renderFH3M(host, y, m) {
-        if (!host) return;
-        const months = lastMonthsInclusive(y, m, 3);
-        const vals = months.map(({ y, m }) => getFHfromSummary(y, m));
-        const isDashboard = host.id === 'fh3m-pulpit';
-        const labels = months.map(({ y, m }) => isDashboard
-            ? new Date(y, m - 1, 1).toLocaleDateString('pl-PL', { month: 'long' })
-            : `${String(m).padStart(2, '0')}.${String(y).slice(-2)}`);
-        const curr = vals[2];
-        const prev = vals[1];
-        const deltaPct = prev > 0 ? ((curr - prev) / prev) * 100 : 0;
-        const today = new Date();
-        const isClosedMonth = y * 12 + m < today.getFullYear() * 12 + today.getMonth() + 1;
-        renderInvoiceHoursChart(host, {
-            labels,
-            values: vals,
-            deltaPct: isDashboard && (!isClosedMonth || prev <= 0) ? null : deltaPct
-        });
     }
     const stripEwidencjaPrefix = (title = '') => (title || '').replace(/^Ewidencja dnia\s*[:•-]?\s*/i, '');
     const DEFAULT_VACATION_ALLOWANCE = 26;
@@ -356,8 +328,8 @@ function initializeApp() {
 
     const QUICK_ACTIONS_CONFIG = [
         { id: 'add-order', label: 'Dodaj zlecenie', icon: '🧾', action: 'open-add-order', route: 'dodaj-zlecenie', note: 'Zlecenia' },
-        { id: 'add-entry-today', label: 'Dodaj ewidencję (dziś)', icon: '🗓️', action: 'open-entry-today', route: 'kalendarz-tab', note: 'Ewidencja' },
-        { id: 'calendar-today', label: 'Kalendarz (dziś)', icon: '📌', action: 'open-calendar-today', route: 'kalendarz-tab', note: 'Kalendarz' },
+        { id: 'add-entry-today', label: 'Dodaj ewidencję (dzisiaj)', icon: '🗓️', action: 'open-entry-today', route: 'kalendarz-tab', note: 'Ewidencja' },
+        { id: 'calendar-today', label: 'Kalendarz (dzisiaj)', icon: '📌', action: 'open-calendar-today', route: 'kalendarz-tab', note: 'Kalendarz' },
         { id: 'add-client', label: 'Dodaj klienta', icon: '👤', action: 'open-add-client', route: 'klienci', note: 'Klienci' },
         { id: 'add-machine', label: 'Dodaj maszynę', icon: '🚜', action: 'open-add-machine', route: 'maszyny', note: 'Maszyny' },
         { id: 'warehouse', label: 'Magazyn', icon: '📦', action: 'open-warehouse', route: 'magazyn', note: 'Stan i wyszukiwarka' }
@@ -894,7 +866,6 @@ function initializeApp() {
     const clientStatsTop = document.getElementById('client-stats-top');
     const clientStatsRanking = document.getElementById('client-stats-ranking');
     const clientStatsDetails = document.getElementById('client-stats-details');
-    const ordersSummaryControls = document.querySelector('#zakonczone-zlecenia-content .summary-controls');
     const annualSummaryContainer = document.getElementById('annual-summary');
     const quarterlyBonusSummaryContainer = document.getElementById('quarterly-bonus-summary');
     const l4SummaryContainer = document.getElementById('l4-summary');
@@ -1086,8 +1057,27 @@ function initializeApp() {
     const notesPreviewEdit = document.getElementById('notes-preview-edit');
     const notesPreviewClose = document.getElementById('notes-preview-close');
     const notesPreviewCancel = document.getElementById('notes-preview-cancel');
-    let returnToMachineHistory = false;
-    let machineHistoryScrollTop = 0;
+    let previousService = null;
+    let serviceOrigin = null;
+    const serviceContent = modal => modal.querySelector('.modal-content');
+    function rememberService(modal) {
+        previousService={modal,scroll:serviceContent(modal).scrollTop,focus:document.activeElement};
+    }
+    function closeService(modal) {
+        hideModal(modal);
+        const back=previousService;
+        previousService=null;
+        if(back){
+            openModal(back.modal);
+            serviceContent(back.modal).scrollTop=back.scroll;
+            back.focus?.focus({preventScroll:true});
+        }else serviceOrigin?.focus({preventScroll:true});
+    }
+    function showService(modal){
+        openModal(modal);
+        serviceContent(modal).scrollTop=0;
+        modal.querySelector('.close-button').focus({preventScroll:true});
+    }
     const magazynTab = document.getElementById('magazyn');
     const magazynSummaryBox = document.getElementById('magazyn-summary');
 
@@ -1580,6 +1570,9 @@ function initializeApp() {
             trigger.classList.add('active');
             trigger.setAttribute('aria-current', 'page');
         }
+        const search = searchInput.closest('.global-search');
+        if (tabName === 'pulpit') pulpitQuickActionsContainer.before(search);
+        else document.querySelector('.sidebar-nav').before(search);
         activeMainTab = tabName;
         handleTabActivation(tabName);
     };
@@ -1672,7 +1665,7 @@ function initializeApp() {
         button.setAttribute('aria-haspopup', 'dialog');
         button.setAttribute('aria-expanded', 'false');
         button.innerHTML = `
-            <span class="unfinished-button-icon">⏳</span>
+
             <span class="unfinished-button-label">Niedokończone</span>
             <span class="unfinished-badge">0</span>
         `;
@@ -1826,6 +1819,12 @@ function initializeApp() {
 
     const updateUnfinishedSummary = () => {
         unfinishedSummary = buildUnfinishedSummary();
+        document.getElementById('svc-tasks').innerHTML = [
+            ['ordersWithoutBilling','Brak fakturowania'],['plannedLeaveWithoutCalendar','Urlop do potwierdzenia'],['daysWithoutSummary','Ewidencja']
+        ].map(([mode,label])=>{
+            const count=unfinishedSummary[mode].length;
+            return `<button data-mode="${mode}">${label}<b class="${count?'has-items':''}">${count || (mode==='daysWithoutSummary'?'Uzupełniona':'Brak zaległości')}</b>${icon('right')}</button>`;
+        }).join('');
         renderUnfinishedButton();
         renderUnfinishedDrawer();
     };
@@ -1920,6 +1919,42 @@ function initializeApp() {
     const year = now.getFullYear();
     const currentMonth = `${year}-${month}`;
     if (miesiacSummaryInput) miesiacSummaryInput.value = currentMonth;
+    let invoiceMonths = new Map(), orderChoice = null;
+    const dashMonth = document.getElementById('dash-month');
+    dashMonth.value = currentMonth;
+    mountPickers(()=>invoiceMonths);
+    searchInput.insertAdjacentHTML('beforebegin',icon('search'));
+    searchInput.insertAdjacentHTML('afterend','<kbd>Ctrl K</kbd>');
+    document.querySelectorAll('[data-icon]').forEach(el=>el.innerHTML=icon(el.dataset.icon));
+    document.querySelectorAll('.svc-period').forEach(nav=>{
+        const input = nav.querySelector('input');
+        nav.onclick = event=>{
+            const step = event.target.closest('[data-shift]')?.dataset.shift;
+            if(step) setPeriod(input,shiftMonthKey(input.value,Number(step)));
+        };
+    });
+    dashMonth.onchange = ()=>{renderPulpitTime();renderPulpitWykresy()};
+    document.querySelectorAll('[data-orders]').forEach(btn=>btn.onclick=()=>{
+        orderChoice=btn.dataset.orders;
+        renderPulpitActiveOrders();
+    });
+    document.getElementById('dash-add-note').onclick=()=>openNoteEditor();
+    document.addEventListener('keydown', event=>{
+        if((event.ctrlKey || event.metaKey) && event.key.toLowerCase()==='k' && !isAnyModalOpen() && !document.querySelector('dialog[open]')){
+            event.preventDefault();
+            searchInput.focus();
+            searchInput.select();
+        }
+    });
+    document.getElementById('dash-plan').onclick=()=>planner.open(null,dateKey(new Date()),false);
+    document.getElementById('dash-quarter').onclick=()=>{
+        showTab('podsumowanie');setSummaryTab('quarter',{focus:true});
+        quarterlyBonusExpanded=true;renderQuarterlyBonusSummary();
+    };
+    document.getElementById('svc-tasks').onclick=event=>{
+        const target=event.target.closest('button');
+        if(target){setUnfinishedDrawerView(target.dataset.mode);setUnfinishedDrawerOpen(true)}
+    };
     showTab('pulpit');
     ensureZakonczenieNotatkaField(); // wstrzyknięcie pola notatki do modala (index.html bez zmian)
 
@@ -2766,7 +2801,7 @@ function initializeApp() {
         const moreOpen = pulpitQuickActionsContainer.querySelector('details')?.open;
         const renderAction = (action) => {
             const isPrimary = action.id === 'add-entry-today';
-            const label = action.id.startsWith('add-') ? `+ ${action.label}` : action.label;
+            const label = action.id.startsWith('add-') ? `+ ${action.label}` : action.id==='calendar-today' ? icon('calendar')+' '+action.label : action.label;
             return `<button type="button" class="pulpit-shortcut${isPrimary ? ' pulpit-shortcut--primary' : ''}"
                 data-quick-action="${action.id}" ${action.disabled ? 'disabled' : ''}>${label}</button>`;
         };
@@ -2781,10 +2816,7 @@ function initializeApp() {
     };
 
     function renderPulpitWykresy() {
-        const chartHost = document.getElementById('fh3m-pulpit');
-        if (!chartHost) return;
-        const { y, m } = ymFromMonthInput();
-        renderFH3M(chartHost, y, m);
+        document.getElementById('fh3m-pulpit').innerHTML=chartHTML(trend(dashMonth.value,invoiceMonths));
     }
 
     const getWeekPreviewData = (now) => {
@@ -2807,40 +2839,22 @@ function initializeApp() {
             ? 'Ewidencja uzupełniona'
             : count + (count === 1 ? ' dzień' : ' dni') + ' bez ewidencji';
         pulpitWeeklyMissing.disabled = count === 0;
+        pulpitWeeklyMissing.textContent = 'Ten tydzień · ' + pulpitWeeklyMissing.textContent;
 
         renderTimeStats(pulpitWeeklyContainer, stats);
     };
 
     function renderPulpitTime(now = new Date()) {
         renderWeekPreview(buildWeekPreviewModel(getWeekPreviewData(now)));
-        const start = new Date(now.getFullYear(), now.getMonth(), 1);
-        const end = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-        pulpitMonthLabel.textContent = `— ${start.toLocaleDateString('pl-PL', { month: 'long', year: 'numeric' })}`;
-        const invoices = buildInvoiceStatsByMonth(_wszystkieZleceniaCache).monthStats;
-        const billed = invoices.get(dateKey(start).slice(0, 7))?.invoicedHours ?? 0;
-        renderTimeStats(kalendarzPodsumowanieDiv, aggregateTimeStats(listDaysInRange(start, end), computeDayTotals, billed));
+        const key=dashMonth.value;
+        pulpitMonthLabel.querySelector('[data-pick]').textContent=monthName(key);
+        renderTimeStats(kalendarzPodsumowanieDiv,aggregateTimeStats(monthDays(key),computeDayTotals,invoiceMonths.get(key)?.invoicedHours??0));
     }
 
     function renderPulpitActiveOrders() {
-        const orders = buildRecentActiveOrders(_wszystkieZleceniaCache, _wszystkieKlienciCache, _wszystkieMaszynyCache);
-        pulpitActiveOrders.replaceChildren();
-        pulpitActiveOrdersEmpty.hidden = orders.length !== 0;
-        orders.forEach(order => {
-            const item = document.createElement('li');
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.dataset.orderId = order.id;
-            const number = document.createElement('strong');
-            number.textContent = `#${order.number}`;
-            const client = document.createElement('span');
-            client.textContent = order.client;
-            const machine = document.createElement('span');
-            machine.textContent = order.machine;
-            button.append(number, client, machine);
-            button.addEventListener('click', () => handleDetailsButtonClick(order.id));
-            item.append(button);
-            pulpitActiveOrders.append(item);
-        });
+        const model=dashboardOrders(_wszystkieZleceniaCache,_wszystkieKlienciCache,_wszystkieMaszynyCache,orderTimeIndex,orderChoice);
+        pulpitActiveOrdersEmpty.hidden=Boolean(model.rows.length);
+        renderRecent(pulpitActiveOrders,model,handleDetailsButtonClick);
     }
 
     const getActivityData = () => ({
@@ -2848,28 +2862,20 @@ function initializeApp() {
     });
 
     const buildActivityModel = (data) => {
-        const icons = {
-            ORDER_CREATED: '🧾',
-            ORDER_CLOSED: '✅',
-            TIME_EDIT: '⏱️',
-            DAY_STATUS_SET: '📌',
-            STOCK_CHANGE: '📦',
-            CLIENT_EDIT: '👤',
-            MACHINE_EDIT: '🚜'
-        };
         return (data.entries || []).map(entry => ({
             id: entry.id,
             refId: entry.refId,
             type: entry.type,
             label: entry.label || '—',
             time: formatDateTimeLabel(entry.timestamp),
-            icon: icons[entry.type] || '•'
+            icon: icon('clock')
         }));
     };
 
     const renderActivity = (model = []) => {
         if (!pulpitActivityList) return;
         const isEmpty = activityStatus === 'ready' && model.length === 0;
+        renderActivitySummaryHeader();
         if (pulpitActivityEmpty) pulpitActivityEmpty.hidden = !isEmpty;
         if (pulpitActivityToggle) pulpitActivityToggle.hidden = isEmpty;
         if (pulpitActivityContainer) pulpitActivityContainer.hidden = isEmpty || notesActivityCollapsed;
@@ -2886,11 +2892,11 @@ function initializeApp() {
             return;
         }
         pulpitActivityList.innerHTML = model.map(item => `
-            <li class="activity-item" data-activity-id="${item.id}" data-activity-type="${item.type}" data-activity-ref="${item.refId || ''}">
+            <li class="activity-item" data-activity-id="${esc(item.id)}" data-activity-type="${esc(item.type)}" data-activity-ref="${esc(item.refId || '')}">
                 <span class="activity-icon">${item.icon}</span>
                 <span class="activity-text">
-                    <span>${item.label}</span>
-                    <span class="activity-time">${item.time}</span>
+                    <span>${esc(item.label)}</span>
+                    <span class="activity-time">${esc(item.time)}</span>
                 </span>
             </li>
         `).join('');
@@ -2898,6 +2904,17 @@ function initializeApp() {
 
 
     const notesData = createNotesDataLayer(db);
+    document.addEventListener('click',async event=>{
+        const pin=event.target.closest('[data-pin]');
+        if(!pin)return;
+        event.stopPropagation();
+        const note=allNotes.find(n=>n.id===pin.dataset.pin);
+        if(!note)return;
+        pin.disabled=true;
+        try {await notesData.setPinned(note.id,!note.pinned)}
+        catch {alert('Nie udało się zmienić przypięcia.')}
+        finally {pin.disabled=false}
+    },true);
     const notesEditorForm = document.getElementById('notes-editor-form');
     const notesEditorId = document.getElementById('notes-editor-id');
     const notesEditorTitle = document.getElementById('notes-editor-title');
@@ -2992,7 +3009,7 @@ function initializeApp() {
             notesEditorOrderDropdown.classList.add('is-open');
             return;
         }
-        notesEditorOrderDropdown.innerHTML = filtered.map((option, index) => `<button type="button" class="combobox-option" data-order-option-id="${option.id}" data-order-option-index="${index}"><span>${option.label}</span></button>`).join('');
+        notesEditorOrderDropdown.innerHTML = filtered.map((option, index) => `<button type="button" class="combobox-option" data-order-option-id="${esc(option.id)}" data-order-option-index="${index}"><span>${esc(option.label)}</span></button>`).join('');
         notesEditorOrderDropdown.classList.add('is-open');
     };
     const fillNotesOrderFilter = () => {
@@ -3002,7 +3019,7 @@ function initializeApp() {
         notesOrderOptions = buildNotesOrdersModel();
         notesOrderLabelsById = new Map(notesOrderOptions.map((option) => [option.id, option.label]));
         const filterOptions = ['<option value="">Wszystkie zlecenia</option>'].concat(
-            notesOrderOptions.map((option) => `<option value="${option.id}">${option.label}</option>`)
+            notesOrderOptions.map((option) => `<option value="${esc(option.id)}">${esc(option.label)}</option>`)
         );
         notesFilterOrder.innerHTML = filterOptions.join('');
         notesFilterOrder.value = current || '';
@@ -3023,7 +3040,7 @@ function initializeApp() {
         const draft = note || { id: '', title: '', contentHtml: '', contentText: '', linkType: NOTE_LINK_TYPES.NONE, linkedOrderId: '', pinned: false, color: '#ffffff' };
         notesEditorId.value = draft.id || '';
         notesEditorTitle.value = draft.title || '';
-        notesEditorContent.innerHTML = draft.contentHtml || '';
+        notesEditorContent.replaceChildren(noteFragment(draft));
         if (notesEditorPinned) notesEditorPinned.checked = Boolean(draft.pinned);
         if (notesEditorColor) notesEditorColor.value = draft.color || '#ffffff';
         notesEditorOrder.value = draft.linkedOrderId || '';
@@ -3046,7 +3063,7 @@ function initializeApp() {
         const returnOrderId = notesReturnOrderId;
         notesReturnOrderId = null;
         hideModal(notesModal);
-        if (returnOrderId) handleDetailsButtonClick(returnOrderId);
+        if (returnOrderId) {openModal(detailsZlecenieModal);selectDetail('notes');}
     };
     const closeNoteEditor = () => {
         if (!notesModal) return;
@@ -3073,13 +3090,13 @@ function initializeApp() {
             pulpitActivityToggle.setAttribute('aria-expanded', String(!notesActivityCollapsed));
         }
         const count = Array.isArray(recentActivity) ? recentActivity.length : 0;
-        if (pulpitActivityTitle) pulpitActivityTitle.textContent = `Ostatnie działania (${count})`;
+        if (pulpitActivityTitle) pulpitActivityTitle.textContent = count ? `Ostatnie działania (${count})` : 'Ostatnie działania';
         try { localStorage.setItem(NOTES_STORAGE_KEY, notesActivityCollapsed ? '1' : '0'); } catch (_) { }
     }
 
     const renderActivitySummaryHeader = () => {
         const count = Array.isArray(recentActivity) ? recentActivity.length : 0;
-        if (pulpitActivityTitle) pulpitActivityTitle.textContent = `Ostatnie działania (${count})`;
+        if (pulpitActivityTitle) pulpitActivityTitle.textContent = count ? `Ostatnie działania (${count})` : 'Ostatnie działania';
     };
 
     setActivityCollapsed(notesActivityCollapsed);
@@ -3403,8 +3420,7 @@ function initializeApp() {
 
     function obliczPodsumowaniaMiesieczne(wpisy) {
         const grouped = groupByYearMonth(wpisy || []);
-        const invoiceStats = buildInvoiceStatsByMonth(_wszystkieZleceniaCache);
-        const invoiceByMonth = invoiceStats.monthStats;
+        const invoiceByMonth = invoiceMonths;
         invoiceByMonth.forEach((_, monthKey) => {
             const [yearStr, monthStr] = monthKey.split('-');
             const year = Number(yearStr);
@@ -3549,7 +3565,7 @@ function initializeApp() {
     }
 
     function formatujLiczbe(wartosc) {
-        return (Number(wartosc) || 0).toFixed(2);
+        return num(Number(wartosc) || 0);
     }
     function getSelectedMonth() {
         const now = new Date();
@@ -3566,44 +3582,20 @@ function initializeApp() {
     }
 
 
-    function obliczPodsumowanieFinansowe(miesiac, orders) {
-        const stats = buildInvoiceStatsByMonth(orders).monthStats.get(miesiac);
-        return { sumaGodzin: stats?.invoicedHours ?? 0, sumaBrutto: stats?.grossAmount ?? 0, sumaNetto: stats?.netAmount ?? 0 };
-    }
-
     function obliczIPokazPodsumowanieFinansowe() {
-        const wybranyMiesiac = getSelectedMonth();
-        const finansowe = obliczPodsumowanieFinansowe(wybranyMiesiac, _wszystkieZleceniaCache);
-        if (!zakonczoneSummaryContainer) return;
-
-        const { sumaGodzin, sumaBrutto, sumaNetto } = finansowe;
-        const norm = monthNorm(wybranyMiesiac);
-        const absorpcja = absorption(sumaGodzin, norm);
-
-        zakonczoneSummaryContainer.classList.add('orders-summary');
-
-        zakonczoneSummaryContainer.innerHTML = '';
-
-        const metricsGrid = document.createElement('div');
-        metricsGrid.className = 'metrics-grid';
-        metricsGrid.innerHTML = `
-    <div class="metric"><div class="label">Wyfakturowane</div><div class="value num">${(sumaGodzin || 0).toFixed(1)} h</div></div>
-    <div class="metric"><div class="label">Brutto</div><div class="value num">${formatMoney(sumaBrutto)}</div></div>
-    <div class="metric"><div class="label">Netto</div><div class="value num">${formatMoney(sumaNetto)}</div></div>
-    <div class="metric"><div class="label">Absorpcja</div><div class="value num">${fmtPct(absorpcja)}</div><small class="norm-detail">${sumaGodzin.toLocaleString('pl-PL')} / ${norm} h</small></div>
-  `;
-
-        const chart = document.createElement('div');
-        chart.className = 'chart';
-        chart.innerHTML = `
-    <h4>Wyfakturowane — ostatnie 3 mies.</h4>
-    <div id="fh3m-zlecenia"></div>
-  `;
-
-        zakonczoneSummaryContainer.append(metricsGrid, chart);
-
-        const { y, m } = typeof ymFromMonthInput === 'function' ? ymFromMonthInput() : ymNow();
-        renderFH3M(document.getElementById('fh3m-zlecenia'), y, m);
+        const key=getSelectedMonth();
+        const stats=invoiceMonths.get(key);
+        const billed=stats?.invoicedHours ?? 0;
+        const norm=monthNorm(key);
+        const pct=absorption(billed,norm);
+        document.querySelector('[data-pick="miesiac-summary"]').textContent=monthName(key);
+        zakonczoneSummaryContainer.innerHTML=`
+          <dl class="svc-card svc-fields">
+            <div><dt>Wyfakturowane</dt><dd>${hours(billed)}</dd></div>
+            <div><dt>Absorpcja</dt><dd>${fmtPct(pct)}<small>${num(billed)} / ${hours(norm)}</small></dd></div>
+            <div><dt>Brutto</dt><dd>${formatMoney(stats?.grossAmount,{locale:true})}</dd></div>
+            <div><dt>Netto</dt><dd>${formatMoney(stats?.netAmount,{locale:true})}</dd></div>
+          </dl><section class="svc-card svc-chart">${chartHTML(trend(key,invoiceMonths))}</section>`;
     }
 
     const ensureOpenSummaryYears = (years = []) => {
@@ -3614,7 +3606,7 @@ function initializeApp() {
         return openSummaryYears;
     };
 
-    const formatHours = (value) => `${(Number(value) || 0).toFixed(2)} h`;
+    const formatHours = (value) => hours(Number(value) || 0);
     const PL_MONTHS = ['styczeń', 'luty', 'marzec', 'kwiecień', 'maj', 'czerwiec', 'lipiec', 'sierpień', 'wrzesień', 'październik', 'listopad', 'grudzień'];
 
     const monthKeyToParts = (monthKey = '') => {
@@ -3667,7 +3659,7 @@ function initializeApp() {
     };
 
     const computeQuarterlyBonusModel = () => {
-        const invoiceByMonth = buildInvoiceStatsByMonth(_wszystkieZleceniaCache).monthStats;
+        const invoiceByMonth = invoiceMonths;
         const driveByMonth = aggregateMonthlyDriveHours(wszystkieWpisyKalendarza || []);
 
         const knownMonths = new Set([...invoiceByMonth.keys(), ...driveByMonth.keys()]);
@@ -3729,6 +3721,7 @@ function initializeApp() {
             return;
         }
         const current = model.current;
+        renderProgress(progress(current));
         const hasHours = (item) => item.months.some((month) => month.billed > 0 || month.drive > 0);
         const hasAnyCurrentData = hasHours(current);
         const previous = model.history.find((item) => item.period.id < current.period.id && hasHours(item));
@@ -4253,6 +4246,8 @@ ${years.map(y => `
         vacationUsedSpan.textContent = usedFromCalendar.toLocaleString('pl-PL');
         vacationAdjustmentsTotalSpan.textContent = adjustmentsSum.toLocaleString('pl-PL');
         vacationRemainingSpan.textContent = remaining.toLocaleString('pl-PL');
+        const available = year===currentYear ? remaining : vacationBalance(currentYear,await loadSettings(currentYear),ledger().outstanding).remaining;
+        document.getElementById('dash-balance').textContent=num(available)+(available===1?' dzień':' dni')+' do wykorzystania';
         setVacationCollapsedSummary({
             remaining,
             used: usedFromCalendar,
@@ -4318,13 +4313,6 @@ ${years.map(y => `
         ostatnieZestawienieMiesieczne = obliczPodsumowaniaMiesieczne(wszystkieWpisyKalendarza);
         selectedYearNeedsRefresh = true;
         window.ostatnieZestawienieMiesieczne = ostatnieZestawienieMiesieczne;
-        if (miesiacSummaryInput && ostatnieZestawienieMiesieczne.miesiace.length) {
-            const miesiace = ostatnieZestawienieMiesieczne.miesiace;
-            const aktualny = miesiacSummaryInput.value;
-            if (!aktualny || !miesiace.some(m => m.miesiac === aktualny)) {
-                miesiacSummaryInput.value = miesiace[miesiace.length - 1].miesiac;
-            }
-        }
         const yearsFromData = getAvailableYears(wszystkieWpisyKalendarza);
         const yearsFromInvoices = ostatnieZestawienieMiesieczne.lata || [];
         const planYears = [...ledger().planned.keys()].map(day => Number(day.slice(0, 4)));
@@ -4547,8 +4535,7 @@ ${years.map(y => `
     function inicjujZwijanie() {
   // Zakończone zlecenia
   if (zakonczoneZleceniaHeader && ukonczoneZleceniaLista) {
-    zakonczoneZleceniaHeader.dataset.collapsed = 'true';
-    ukonczoneZleceniaLista.classList.add('collapsed');
+    zakonczoneZleceniaHeader.dataset.collapsed = 'false';
     zakonczoneZleceniaHeader.addEventListener('click', () => {
      const isCollapsed = ukonczoneZleceniaLista.classList.toggle('collapsed');
       zakonczoneZleceniaHeader.dataset.collapsed = isCollapsed ? 'true' : 'false'; 
@@ -5045,120 +5032,31 @@ async function obslugaListyKlientow(event) {
   }
 }
 
-        async function pokazHistorieSerwisowaMaszyny(maszynaId, maszynaNazwa) {
-        if (!machineHistoryModal || !machineHistoryList) return;
-        const historyTitle = document.getElementById('machine-history-title');
-        if (historyTitle) historyTitle.textContent = `Historia Serwisowa: ${maszynaNazwa}`;
-        machineHistoryList.innerHTML = '<p>Ładowanie historii...</p>';
-        openModal(machineHistoryModal);
-
-        try {
-            const machineId = String(maszynaId || '').trim();
-            const closedStatuses = ['zakończone', 'zakonczone', 'ukończone', 'closed'];
-            console.debug('[machines:history] start', { machineId, closedStatuses });
-            if (!machineId) {
-                machineHistoryList.innerHTML = '<p style="color: red;">Nieprawidłowy identyfikator maszyny.</p>';
-                return;
-            }
-
-            const historySnapshots = await Promise.allSettled([
-                getDocs(query(
-                    collection(db, "zlecenia"),
-                    where("maszynaId", "==", machineId),
-                    where("status", "in", closedStatuses)
-                )),
-                getDocs(query(
-                    collection(db, "zlecenia"),
-                    where("machineId", "==", machineId),
-                    where("status", "in", closedStatuses)
-                ))
-            ]);
-
-            const historyDocsMap = new Map();
-            let hasAtLeastOneQuerySuccess = false;
-            historySnapshots.forEach((result) => {
-                if (result.status !== 'fulfilled') return;
-                hasAtLeastOneQuerySuccess = true;
-                result.value.forEach((docSnap) => {
-                    historyDocsMap.set(docSnap.id, docSnap);
-                });
-            });
-            if (!hasAtLeastOneQuerySuccess) {
-                const firstError = historySnapshots.find((res) => res.status === 'rejected')?.reason;
-                throw firstError || new Error('Nie udało się pobrać historii serwisowej.');
-            }
-
-            const historyDocs = [...historyDocsMap.values()];
-            console.debug('[machines:history] query result', { machineId, records: historyDocs.length });
-
-            const fallbackHistory = historyDocs.length === 0
-                ? (_wszystkieZleceniaCache || [])
-                    .filter((order) => {
-                        const orderMachineId = String(order?.maszynaId || order?.machineId || '').trim();
-                        return orderMachineId === machineId && (isOrderClosed(order) || closedStatuses.includes((order?.status || '').toLowerCase()));
-                    })
-                    .map((order) => ({ id: order.id, data: () => order }))
-                : [];
-            const historyRows = historyDocs.length > 0 ? historyDocs : fallbackHistory;
-
-            historyRows.sort((a, b) => {
-                const aDate = resolveServiceDate(a.data()) || '';
-                const bDate = resolveServiceDate(b.data()) || '';
-                return bDate.localeCompare(aDate);
-            });
-
-            let rowsHtml = '';
-            if (historyRows.length > 0) {
-                historyRows.forEach((d) => {
-                    const zlecenie = d.data();
-                    const serviceDate = resolveServiceDate(zlecenie);
-                    const klient = _wszystkieKlienciCache.find((item) => item.id === zlecenie.klientId);
-                    const clientLabel = zlecenie.klientNazwa || klient?.nazwa || '—';
-                    const invoicedHours = Number(zlecenie.wyfakturowaneGodziny ?? zlecenie.invoicedHours ?? 0) || 0;
-                    const uzyteCzesciHtml = zlecenie.uzyteCzesci?.length > 0
-                        ? `<br><small>Użyto: ${zlecenie.uzyteCzesci.map(c => `${c.nazwa} (x${c.ilosc})`).join(', ')}</small>`
-                        : '';
-                    const wzHtml = zlecenie.zakonczenieNumerWZ ? `<br><small>WZ: ${zlecenie.zakonczenieNumerWZ}</small>` : '';
-                    const notatkaHtml = zlecenie.zakonczenieNotatka ? `<br><small>📝 ${zlecenie.zakonczenieNotatka}</small>` : '';
-                    const motoHoursVal = Number.isFinite(Number(zlecenie.motoHours)) ? Number(zlecenie.motoHours) : 0;
-                    rowsHtml += `
-                        <tr data-id="${d.id}">
-                            <td>${serviceDate || 'b.d.'}</td>
-                            <td>${zlecenie.nrZlecenia || '—'}</td>
-                            <td>${clientLabel}</td>
-                            <td><strong>${invoicedHours}h</strong></td>
-                            <td>
-                                <div><em>${zlecenie.opis || 'Brak'}</em></div>
-                                <div>Typ: <strong>${zlecenie.typZlecenia || '?'}</strong>${uzyteCzesciHtml}${wzHtml}${notatkaHtml}</div>
-                            </td>
-                            <td>${motoHoursVal.toFixed(1)} h</td>
-                            <td class="actions">
-                                <button type="button" class="btn-szczegoly details-zlecenie-btn" data-id="${d.id}">Szczegóły</button>
-                                <button type="button" class="btn-edit edit-zlecenie-btn" data-id="${d.id}">Edytuj</button>
-                            </td>
-                        </tr>`;
-                });
-            }
-
-            machineHistoryList.innerHTML = rowsHtml
-                ? `<table class="table machine-history-table"><thead><tr><th>Data</th><th>Nr zlecenia</th><th>Klient</th><th>Fakturowane godziny</th><th>Opis</th><th>Motogodziny</th><th></th></tr></thead><tbody>${rowsHtml}</tbody></table>`
-                : '<p>Brak historii serwisowej dla tej maszyny.</p>';
-
-
-        } catch (error) {
-            console.error("Błąd podczas pobierania historii serwisowej:", error?.message || error);
-            machineHistoryList.innerHTML = '<p style="color: red;">Wystąpił błąd podczas ładowania historii.</p>';
+    function pokazHistorieSerwisowaMaszyny(machineId, fallback) {
+        if(previousService?.modal===machineHistoryModal && machineHistoryModal.dataset.machine===machineId){
+            closeService(detailsZlecenieModal);
+            return;
         }
+        if(detailsZlecenieModal.style.display==='block')rememberService(detailsZlecenieModal);
+        else {previousService=null;serviceOrigin=document.activeElement}
+        const machine=_wszystkieMaszynyCache.find(m=>m.id===machineId);
+        const client=_wszystkieKlienciCache.find(c=>c.id===machine?.klientId);
+        const model=serviceHistory(_wszystkieZleceniaCache,machineId,_wszystkieKlienciCache);
+        machineHistoryModal.dataset.machine=machineId;
+        renderTimeline(machineHistoryList,machine?machineLabel(machine):fallback,
+            client?.nazwa||machine?.klientNazwa||model.rows[0]?.client||'—',model);
+        showService(machineHistoryModal);
     }
 
     function obslugaListyZlecenWModaluHistorii(event) {
         const target = event.target;
-        const row = target.closest('tr') || target.closest('li');
-        const docId = target.dataset.id || row?.dataset.id;
+        const docId = target.dataset.id;
         if (!docId) return;
         if (target.classList.contains('details-zlecenie-btn')) {
-            returnToMachineHistory = true;
-            machineHistoryScrollTop = machineHistoryModal?.querySelector('.modal-content')?.scrollTop || 0;
+            if(previousService?.modal===detailsZlecenieModal && detailsZlecenieModal.dataset.orderId===docId){
+                closeService(machineHistoryModal);
+                return;
+            }
             handleDetailsButtonClick(docId, event);
         }
         if (target.classList.contains('edit-zlecenie-btn')) {
@@ -6417,12 +6315,6 @@ function renderClientStatsView() {
 }
 
 function wyswietlZlecenia() {
-    if (_wszystkieMaszynyCache.length === 0 && _wszystkieZleceniaCache.length > 0) {
-        if (aktywneZleceniaLista) aktywneZleceniaLista.innerHTML = "<p>Ładowanie danych maszyn...</p>";
-        if (ukonczoneZleceniaLista) ukonczoneZleceniaLista.innerHTML = "<p>Ładowanie danych maszyn...</p>";
-        return;
-    }
-
     const frazaWyszukiwania = (zlecenieSearchInput?.value || '').toLowerCase();
     const selectedMonth = getSelectedMonth();
     wszystkieZlecenia = [];
@@ -6471,8 +6363,8 @@ function wyswietlZlecenia() {
 
             if (zlecenie.status === 'aktywne' || zlecenie.status === 'nieprzypisane') {
                 const przycisk = zlecenie.status === 'nieprzypisane'
-                    ? `<button type="button" class="assign-btn btn-edit" data-id="${zlecenie.id}">Przypisz</button>`
-                    : `<button type="button" class="complete-btn" data-id="${zlecenie.id}">Zakończ</button>`;
+                    ? `<button type="button" class="assign-btn btn-edit" data-id="${esc(zlecenie.id)}">Przypisz</button>`
+                    : `<button type="button" class="complete-btn" data-id="${esc(zlecenie.id)}">Zakończ</button>`;
                 const statusLabel = zlecenie.status === 'nieprzypisane' ? 'Szybkie — nieprzypisane' : 'Aktywne';
                 const machineLabel = klient
                     ? `${maszyna ? maszyna.typMaszyny : '—'} ${maszyna ? maszyna.model : ''}`.trim()
@@ -6484,9 +6376,9 @@ function wyswietlZlecenia() {
                         status: 'active',
                         headerHtml: `
                             <div class="order-active-summary" role="group" aria-label="Skrót aktywnego zlecenia">
-                                <p class="order-card-cell order-card-cell--identity"><span class="key">Zlecenie</span><strong>#${zlecenie.nrZlecenia || '—'}</strong></p>
-                                <p class="order-card-cell order-card-cell--client"><span class="key">Klient</span><strong>${klient ? klient.nazwa : 'Brak (szybkie zlecenie)'}</strong></p>
-                                <p class="order-card-cell order-card-cell--machine"><span class="key">Maszyna / model</span><strong>${machineLabel}</strong></p>
+                                <p class="order-card-cell order-card-cell--identity"><span class="key">Zlecenie</span><strong>#${esc(zlecenie.nrZlecenia || '—')}</strong></p>
+                                <p class="order-card-cell order-card-cell--client"><span class="key">Klient</span><strong>${esc(klient ? klient.nazwa : 'Brak (szybkie zlecenie)')}</strong></p>
+                                <p class="order-card-cell order-card-cell--machine"><span class="key">Maszyna / model</span><strong>${esc(machineLabel)}</strong></p>
                                 <p class="order-card-cell"><span class="key">Status</span><strong>${statusLabel}</strong></p>
                                 <span class="order-expand-hint" aria-hidden="true">
                                     <span class="order-expand-hint__icon" data-expanded="${isExpanded ? 'true' : 'false'}">▾</span>
@@ -6498,23 +6390,23 @@ function wyswietlZlecenia() {
                                 <div class="order-card-row order-card-row--active-top">
                                     <p class="order-card-cell"><span class="key">Data startu</span><strong>${startLabel || '—'}</strong></p>
                                     <p class="order-card-cell"><span class="key">Status roboczy</span><strong>${statusLabel}</strong></p>
-                                    <p class="order-card-cell"><span class="key">Najważniejsze dane</span><strong>${timelineHtml}</strong></p>
+                                    <p class="order-card-cell"><span class="key">Najważniejsze dane</span><strong>${esc(timelineHtml)}</strong></p>
                                 </div>
                                 <div class="order-card-row order-card-row--active-middle">
-                                    <p class="order-card-cell order-card-cell--machine"><span class="key">Maszyna / model</span><strong>${machineLabel}</strong></p>
-                                    <p class="order-card-cell order-card-cell--client"><span class="key">Klient</span><strong>${klient ? klient.nazwa : 'Brak (szybkie zlecenie)'}</strong></p>
-                                    <p class="order-card-cell order-card-cell--identity"><span class="key">Numer zlecenia</span><strong>#${zlecenie.nrZlecenia || '—'}</strong></p>
+                                    <p class="order-card-cell order-card-cell--machine"><span class="key">Maszyna / model</span><strong>${esc(machineLabel)}</strong></p>
+                                    <p class="order-card-cell order-card-cell--client"><span class="key">Klient</span><strong>${esc(klient ? klient.nazwa : 'Brak (szybkie zlecenie)')}</strong></p>
+                                    <p class="order-card-cell order-card-cell--identity"><span class="key">Numer zlecenia</span><strong>#${esc(zlecenie.nrZlecenia || '—')}</strong></p>
                                 </div>
-                                <p class="order-card-note"><span class="key">Opis usterki</span><span>${zlecenie.opis || 'Brak opisu'}</span></p>
+                                <p class="order-card-note"><span class="key">Opis usterki</span><span>${esc(zlecenie.opis || 'Brak opisu')}</span></p>
                             </div>
                         `,
                         metaHtml: '',
                         actionsHtml: `
                     <div class="order-list-item__action-buttons">
-                        <button type="button" class="btn-szczegoly details-zlecenie-btn" data-id="${zlecenie.id}">Szczegóły</button>
-                        <button type="button" class="btn-edit edit-zlecenie-btn" data-id="${zlecenie.id}">Edytuj</button>
+                        <button type="button" class="btn-szczegoly details-zlecenie-btn" data-id="${esc(zlecenie.id)}">Szczegóły</button>
+                        <button type="button" class="btn-edit edit-zlecenie-btn" data-id="${esc(zlecenie.id)}">Edytuj</button>
                         ${przycisk}
-                        <button type="button" class="delete-btn" data-id="${zlecenie.id}">Usuń</button>
+                        <button type="button" class="delete-btn" data-id="${esc(zlecenie.id)}">Usuń</button>
                     </div>
                     <div class="order-time-tile">
                         <span>${ORDER_TIME_LABEL}</span>
@@ -6539,7 +6431,7 @@ function wyswietlZlecenia() {
                 const uzyteCzesciList = zlecenie.uzyteCzesci?.length > 0 ? zlecenie.uzyteCzesci.map(c => `${c.nazwa} (x${c.ilosc})`).join(', ') : '';
                 const wzLabel = zlecenie.zakonczenieNumerWZ || '';
                 const notatkaLabel = zlecenie.zakonczenieNotatka || '';
-                const motoHoursVal = Number.isFinite(Number(zlecenie.motoHours)) ? Number(zlecenie.motoHours) : 0;
+                const motoHoursVal = reading(zlecenie.motoHours);
                 const machineLabel = maszyna ? `${maszyna.typMaszyny || ''} ${maszyna.model || ''}`.trim() : (quickMachineModel || 'Brak maszyny');
                 const orderDescription = notatkaLabel || zlecenie.opis || 'Brak opisu wykonanej pracy';
                 const isExpanded = expandedClosedOrderIds.has(zlecenie.id);
@@ -6549,11 +6441,11 @@ function wyswietlZlecenia() {
                         status: 'closed',
                         headerHtml: `
                             <div class="order-closed-compact-summary" role="group" aria-label="Skrót zakończonego zlecenia">
-                                <p class="order-card-cell order-card-cell--identity"><span class="key">Zlecenie</span><strong>#${zlecenie.nrZlecenia || '—'}</strong></p>
-                                <p class="order-card-cell order-card-cell--client"><span class="key">Klient</span><strong>${klient ? klient.nazwa : 'Brak klienta'}</strong></p>
-                                <p class="order-card-cell order-card-cell--machine"><span class="key">Maszyna / model</span><strong>${machineLabel}</strong></p>
-                                <p class="order-card-cell"><span class="key">Wykonano</span><strong>${serviceDate || 'b.d.'}</strong></p>
-                                <p class="order-card-cell order-card-cell--highlight"><span class="key">Wyfakturowane</span><strong>${zlecenie.wyfakturowaneGodziny || 0} h</strong></p>
+                                <p class="order-card-cell order-card-cell--identity"><span class="key">Zlecenie</span><strong>#${esc(zlecenie.nrZlecenia || '—')}</strong></p>
+                                <p class="order-card-cell order-card-cell--client"><span class="key">Klient</span><strong>${esc(klient ? klient.nazwa : 'Brak klienta')}</strong></p>
+                                <p class="order-card-cell order-card-cell--machine"><span class="key">Maszyna / model</span><strong>${esc(machineLabel)}</strong></p>
+                                <p class="order-card-cell"><span class="key">Wykonano</span><strong>${esc(serviceDate || 'b.d.')}</strong></p>
+                                <p class="order-card-cell order-card-cell--highlight"><span class="key">Wyfakturowane</span><strong>${hours(getOrderInvoicedHours(zlecenie))}</strong></p>
                                 <span class="order-expand-hint" aria-hidden="true">
                                     <span class="order-expand-hint__icon" data-expanded="${isExpanded ? 'true' : 'false'}">▾</span>
                                 </span>
@@ -6562,25 +6454,25 @@ function wyswietlZlecenia() {
                         bodyHtml: `
                             <div class="order-card-layout order-card-layout--closed" role="group" aria-label="Dane zakończonego zlecenia">
                                 <div class="order-card-row order-card-row--metrics">
-                                    <p class="order-card-cell"><span class="key">Typ</span><strong>${zlecenie.typZlecenia || '?'}</strong></p>
-                                    <p class="order-card-cell"><span class="key">Motogodziny</span><strong>${motoHoursVal.toFixed(1)} h</strong></p>
-                                    <p class="order-card-cell order-card-cell--settlement"><span class="key">Rozliczenie (brutto / netto)</span><strong>${formatMoney(amounts.grossCents / 100)} / ${formatMoney(amounts.netCents / 100)}</strong></p>
+                                    <p class="order-card-cell"><span class="key">Typ</span><strong>${esc(zlecenie.typZlecenia || '?')}</strong></p>
+                                    <p class="order-card-cell"><span class="key">Motogodziny</span><strong>${meter(motoHoursVal)}</strong></p>
+                                    <p class="order-card-cell order-card-cell--settlement"><span class="key">Rozliczenie (brutto / netto)</span><strong>${formatMoney(amounts.grossCents / 100,{locale:true})} / ${formatMoney(amounts.netCents / 100,{locale:true})}</strong></p>
                                 </div>
-                                <p class="order-card-note"><span class="key">Opis / notatka końcowa</span><span>${orderDescription}</span></p>
+                                <p class="order-card-note"><span class="key">Opis / notatka końcowa</span><span>${esc(orderDescription)}</span></p>
                             </div>
                         `,
                         metaHtml: `
-                            ${uzyteCzesciList ? `<small><span class="key">Użyto części</span>${uzyteCzesciList}</small>` : ''}
-                            ${wzLabel ? `<small><span class="key">WZ</span>${wzLabel}</small>` : ''}
+                            ${uzyteCzesciList ? `<small><span class="key">Użyto części</span>${esc(uzyteCzesciList)}</small>` : ''}
+                            ${wzLabel ? `<small><span class="key">WZ</span>${esc(wzLabel)}</small>` : ''}
                         `,
                         actionsHtml: `
-                    <button type="button" class="btn-edit reopen-btn" data-id="${zlecenie.id}">Otwórz ponownie</button>
-                    <button type="button" class="btn-secondary details-zlecenie-btn" data-id="${zlecenie.id}">Szczegóły</button>
-                    <button type="button" class="btn-secondary edit-zlecenie-btn" data-id="${zlecenie.id}">Edytuj</button>
+                    <button type="button" class="btn-edit reopen-btn" data-id="${esc(zlecenie.id)}">Otwórz ponownie</button>
+                    <button type="button" class="btn-secondary details-zlecenie-btn" data-id="${esc(zlecenie.id)}">Szczegóły</button>
+                    <button type="button" class="btn-secondary edit-zlecenie-btn" data-id="${esc(zlecenie.id)}">Edytuj</button>
                     <div class="row-action">
                       <button type="button" class="row-action-btn" data-order-action="menu" aria-label="Więcej akcji">⋯</button>
                       <div class="row-action-menu" role="menu">
-                        <button type="button" class="delete-btn" data-id="${zlecenie.id}" data-order-action="delete">Usuń</button>
+                        <button type="button" class="delete-btn" data-id="${esc(zlecenie.id)}" data-order-action="delete">Usuń</button>
                       </div>
                     </div>
                 `
@@ -6620,6 +6512,7 @@ const applyOrdersData = (orders = [], { render = true } = {}) => {
         : [];
     const canonicalOrders = buildCanonicalOrders(normalizedOrders);
     _wszystkieZleceniaCache = canonicalOrders;
+    invoiceMonths=buildInvoiceStatsByMonth(canonicalOrders).monthStats;
     wszystkieZlecenia = canonicalOrders;
     if (render) {
         renderPulpitActiveOrders();
@@ -6642,7 +6535,11 @@ const applyActivityData = (entries = [], { render = true, status = 'ready' } = {
 };
 
 
-async function hydrateNotesOrderLabels(notes = []) {
+function renderDashboardPins(){
+    const pinned=buildNotesViewModel({notes:allNotes,filters:{linkType:'pinned'}}).results;
+    renderPins(pinned,_wszystkieZleceniaCache,openNotePreview,handleDetailsButtonClick);
+}
+function hydrateNotesOrderLabels(notes = []) {
     const uniqueOrderIds = [...new Set((notes || [])
         .map((note) => note?.orderId || note?.linkedOrderId || null)
         .filter(Boolean))];
@@ -6650,9 +6547,7 @@ async function hydrateNotesOrderLabels(notes = []) {
         notesOrderLabelsById = new Map();
         return;
     }
-    const [orders] = await Promise.all([
-        notesData.listOrdersByIds(uniqueOrderIds)
-    ]);
+    const orders=_wszystkieZleceniaCache.filter(o=>uniqueOrderIds.includes(o.id));
     const options = buildNoteOrderOptionsModel({
         orders,
         clients: _wszystkieKlienciCache || [],
@@ -6669,7 +6564,7 @@ function nasluchujNaNotatki() {
         async (snapshot) => {
             allNotes = snapshot.docs.map((docSnap) => mapNoteDoc(docSnap)).filter((note) => !note.archived);
             try {
-                await hydrateNotesOrderLabels(allNotes);
+                hydrateNotesOrderLabels(allNotes);
                 notesStatus = 'ready';
             } catch (error) {
                 console.error('Błąd mapowania notatek do zleceń:', error);
@@ -6677,6 +6572,7 @@ function nasluchujNaNotatki() {
             }
             renderNotesList();
             renderOrderNotes();
+            renderDashboardPins();
         },
         (error) => {
             console.error('Błąd ładowania notatek:', error);
@@ -6706,6 +6602,7 @@ function nasluchujNaZlecenia() {
         const orders = snapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }));
         applyOrdersData(orders);
         fillNotesOrderFilter();
+        renderDashboardPins();
     });
 }
 
@@ -6793,6 +6690,7 @@ function renderOrderNotes(orderId = null) {
     host.innerHTML = `
         <div class="order-notes-actions"><button type="button" class="btn-secondary" id="order-note-add">Dodaj notatkę</button><button type="button" class="btn-secondary" id="order-notes-export">Eksportuj .txt</button></div>
     `;
+    document.querySelector('[data-detail=notes]').textContent='Notatki ('+notes.length+')';
     if (notes.length) {
         notes.forEach(note => {
             const row = document.createElement('div');
@@ -6801,7 +6699,12 @@ function renderOrderNotes(orderId = null) {
             title.textContent = note.title || '(bez tytułu)';
             const content = document.createElement('p');
             content.textContent = note.contentText || '';
+            row.innerHTML=pinButton(note);
             row.append(title, content);
+            const edit=document.createElement('button');
+            edit.textContent='Edytuj';
+            edit.onclick=()=>{notesReturnOrderId=currentOrderId;openNoteEditor(note)};
+            row.append(edit);
             host.append(row);
         });
     } else {
@@ -6825,6 +6728,8 @@ function handleDetailsButtonClick(docId, event) {
         event.preventDefault();
         event.stopPropagation();
     }
+    if(machineHistoryModal.style.display==='block')rememberService(machineHistoryModal);
+    else {previousService=null;serviceOrigin=document.activeElement}
     otworzModalSzczegolowZlecenia(docId);
 }
 
@@ -7198,6 +7103,7 @@ function updateOrderTimeTile(card) {
 
 function refreshOrderTime() {
     orderTimeIndex = buildOrderTimeIndex(wszystkieWpisyKalendarza);
+    renderPulpitActiveOrders();
     aktywneZleceniaLista?.querySelectorAll('.order-list-item.is-expanded').forEach(updateOrderTimeTile);
     if (detailsZlecenieModal?.style.display === 'block') {
         const order = _wszystkieZleceniaCache.find(item => item.id === detailsZlecenieModal.dataset.orderId);
@@ -7213,7 +7119,7 @@ function renderOrderDetailFields(hostId, fields) {
         const term = document.createElement('dt');
         term.textContent = label;
         const data = document.createElement('dd');
-        if (money) data.innerHTML = formatMoney(value);
+        if (money) data.innerHTML = formatMoney(value,{locale:true});
         else if (value instanceof Node) data.append(value);
         else data.textContent = value || '—';
         group.append(term, data);
@@ -7224,114 +7130,85 @@ function renderOrderDetailFields(hostId, fields) {
 function renderOrderTimeBreakdown({ total, rows }, expanded) {
     const value = document.createDocumentFragment();
     const sum = document.createElement('span');
-    sum.textContent = `${formatujLiczbe(total)} h`;
+    sum.textContent = hours(total);
     value.append(sum);
-    if (!rows.length) return value;
-
-    const details = document.createElement('details');
-    details.className = 'order-time-breakdown';
-    details.open = expanded;
-    const toggle = document.createElement('summary');
-    const show = document.createElement('span');
-    show.className = 'order-time-breakdown__show';
-    show.textContent = 'Pokaż godziny według dni';
-    const hide = document.createElement('span');
-    hide.className = 'order-time-breakdown__hide';
-    hide.textContent = 'Ukryj godziny według dni';
-    toggle.append(show, hide);
-
-    const list = document.createElement('ul');
-    const formatHours = new Intl.NumberFormat('pl-PL', { maximumFractionDigits: 2 });
-    rows.forEach(({ date, hours }) => {
-        const item = document.createElement('li');
-        const day = document.createElement('time');
-        day.dateTime = date;
-        day.textContent = formatDateLabel(`${date}T00:00:00`, date);
-        item.append(day, ` — ${formatHours.format(hours)} h`);
-        list.append(item);
-    });
-    details.append(toggle, list);
+    if(!rows.length)return value;
+    const details=document.createElement('details');
+    details.className='order-time-breakdown';
+    details.open=expanded;
+    details.innerHTML=`<summary>Według dni</summary><table>
+        <thead><tr><th>Data</th><th>Fakturowane</th></tr></thead>
+        <tbody>${rows.slice().reverse().map(row=>'<tr><td>'+esc(dateLabel(row.date))+'</td><td>'+hours(row.hours)+'</td></tr>').join('')}</tbody>
+        <tfoot><tr><th>Suma</th><th>${hours(total)}</th></tr></tfoot></table>`;
     value.append(details);
     return value;
 }
 
 function renderOrderBilling(order, { preserveExpansion = false } = {}) {
-    const expanded = preserveExpansion && Boolean(detailsZlecenieModal.querySelector('.order-time-breakdown[open]'));
-    const orderTime = getOrderTime(orderTimeIndex, order.id);
-    const closed = isOrderClosed(order);
-    const service = normalizeDateOnly(resolveServiceDate(order) || order.completedOn || order.endDate || order.endAt);
-    const amounts = computeOrderAmounts(order);
-    const hasAmounts = closed || amounts.grossCents !== 0 || amounts.netCents !== 0 || amounts.source.startsWith('stored:');
-    renderOrderDetailFields('details-zlecenie-billing', [
-        ['Miesiąc rozliczenia', resolveOrderSettlementMonth(order) || (closed ? deriveBillingMonthFromCompletionDate(service) : '')],
-        ['Godziny zapisane na zleceniu', `${formatujLiczbe(getOrderInvoicedHours(order))} h`],
-        [ORDER_TIME_LABEL, renderOrderTimeBreakdown(orderTime, expanded)],
-        ['Brutto', hasAmounts ? amounts.grossCents / 100 : null, hasAmounts],
-        ['Netto', hasAmounts ? amounts.netCents / 100 : null, hasAmounts],
-    ]);
+    const expanded=preserveExpansion && Boolean(detailsZlecenieModal.querySelector('.order-time-breakdown[open]'));
+    const orderTime=getOrderTime(orderTimeIndex,order.id);
+    const {key,billed,gross,net}=displayBilling(order);
+    document.getElementById('billing-title').textContent=key?'Rozliczenie · '+monthName(key):'Rozliczenie';
+    const fields=[
+        ['Na zleceniu',hours(billed)],
+        ['Z ewidencji',renderOrderTimeBreakdown(orderTime,expanded)]
+    ];
+    if(gross!==null)fields.push(['Brutto',gross,true]);
+    if(net!==null)fields.push(['Netto',net,true]);
+    renderOrderDetailFields('details-zlecenie-billing',fields);
 }
+
+function selectDetail(name){
+    detailsZlecenieModal.querySelectorAll('[data-page]').forEach(page=>page.hidden=page.dataset.page!==name);
+    detailsZlecenieModal.querySelectorAll('[data-detail]').forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.detail===name)));
+}
+detailsZlecenieModal.querySelectorAll('[data-detail]').forEach(btn=>btn.onclick=()=>selectDetail(btn.dataset.detail));
 
 function otworzModalSzczegolowZlecenia(zlecenieId) {
     const order = _wszystkieZleceniaCache.find(z => z.id === zlecenieId);
     if (!order) { alert('Nie znaleziono zlecenia!'); return; }
-    const machine = _wszystkieMaszynyCache.find(m => m.id === order.maszynaId);
+    const machineId=order.maszynaId || order.machineId;
+    const machine = _wszystkieMaszynyCache.find(m => m.id === machineId);
     const client = _wszystkieKlienciCache.find(k => k.id === order.klientId);
     const closed = isOrderClosed(order);
     const status = document.getElementById('details-zlecenie-status');
-    document.getElementById('details-zlecenie-title').textContent = `Zlecenie #${order.nrZlecenia || '—'}`;
+    document.getElementById('details-zlecenie-title').textContent = 'Zlecenie #'+(order.nrZlecenia || '—');
     status.textContent = closed ? 'Zakończone' : order.status === 'nieprzypisane' ? 'Nieprzypisane' : 'Aktywne';
     status.classList.toggle('is-closed', closed);
     detailsZlecenieModal.dataset.orderId = order.id;
-
-    const start = normalizeDateOnly(order.startDate || order.startAt || order.createdOn || order.createdDate || order.createdAt);
-    const service = normalizeDateOnly(resolveServiceDate(order) || order.completedOn || order.endDate || order.endAt);
-    const created = normalizeDateOnly(order.createdOn || order.createdDate || order.createdAt);
-    const dates = [
-        ...(created && created !== start ? [['Utworzono', created]] : []),
-        ...(start ? [['Rozpoczęto', start]] : []),
-        ...(service ? [['Wykonano', service]] : []),
-    ];
+    const start=started(order),service=completed(order),created=normalizeDateOnly(order.createdOn || order.createdDate);
+    const name=machineLabel(machine,order);
+    const back=document.getElementById('to-machine');
+    back.hidden=!machineId;
+    back.onclick=()=>pokazHistorieSerwisowaMaszyny(machineId,name);
+    document.getElementById('svc-machine').innerHTML=machineIcon(name);
     renderOrderDetailFields('details-zlecenie-info', [
-        ['Klient', client?.nazwa || order.klientNazwa],
-        ['Maszyna', machine ? [machine.typMaszyny, machine.model].filter(Boolean).join(' ') : order.machineModelText],
-        ['Typ zlecenia', ORDER_TYPES[order.typZlecenia]?.name || order.typZlecenia],
-        ...dates,
+        ['Maszyna',name],['Klient',client?.nazwa || order.klientNazwa],
+        ['Typ zlecenia',orderType(order)],['Rozpoczęto',dateLabel(start)],
+        ...(service?[['Wykonano',dateLabel(service)]]:[]),
+        ...(created && created!==start?[['Utworzono',dateLabel(created)]]:[])
     ]);
-
     renderOrderBilling(order);
 
-    const parts = Array.isArray(order.uzyteCzesci) ? order.uzyteCzesci : [];
     renderOrderDetailFields('details-zlecenie-repair', [
-        ['Opis usterki', order.opis],
-        ['Opis końcowy', order.zakonczenieNotatka],
-        ['Motogodziny', order.motoHours != null ? `${formatujLiczbe(order.motoHours)} h` : ''],
-        ['Użyte części', parts.map(part => `${part.nazwa} × ${part.ilosc}${part.jestOlejem ? ' (olej)' : ''}`).join(', ')],
-        ...(order.zakonczenieNumerWZ ? [['Numer WZ', order.zakonczenieNumerWZ]] : []),
+        ['Opis usterki',order.opis],['Motogodziny',meter(reading(order.motoHours))],
+        ['Opis końcowy',order.zakonczenieNotatka],['Użyte części',partsLabel(order)],
+        ...(order.zakonczenieNumerWZ?[['Numer WZ',order.zakonczenieNumerWZ]]:[])
     ]);
-
-    const entries = Array.isArray(order.historia) ? order.historia.slice() : [];
-    const history = document.getElementById('details-zlecenie-historia');
-    const toggle = document.getElementById('details-zlecenie-historia-toggle');
-    document.getElementById('details-zlecenie-historia-title').textContent = `Historia zlecenia (${entries.length})`;
-    history.replaceChildren();
-    history.hidden = true;
-    toggle.hidden = !entries.length;
-    toggle.textContent = 'Pokaż';
-    toggle.setAttribute('aria-expanded', 'false');
-    toggle.onclick = () => {
-        history.hidden = !history.hidden;
-        toggle.textContent = history.hidden ? 'Pokaż' : 'Ukryj';
-        toggle.setAttribute('aria-expanded', String(!history.hidden));
-    };
-    entries.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)).forEach(entry => {
-        const row = document.createElement('div');
-        row.className = 'history-item';
-        row.textContent = `[${new Date(entry.timestamp).toLocaleString('pl-PL')}] ${entry.akcja || ''}`;
+    const entries=Array.isArray(order.historia)?order.historia.slice():[];
+    const history=document.getElementById('details-zlecenie-historia');
+    document.getElementById('details-zlecenie-historia-title').textContent='Historia ('+entries.length+')';
+    history.textContent=entries.length?'':'Brak zmian';
+    const stamp=e=>e.timestamp?.toDate?.() || new Date(e.timestamp);
+    entries.sort((a,b)=>stamp(b)-stamp(a)).forEach(entry=>{
+        const row=document.createElement('div');
+        row.className='history-item';
+        row.textContent=stamp(entry).toLocaleString('pl-PL')+' · '+(entry.akcja || '');
         history.append(row);
     });
-
     renderOrderNotes(order.id);
-    openModal(detailsZlecenieModal);
+    selectDetail('repair');
+    showService(detailsZlecenieModal);
 }
 
 function updateAssignModeUI() {
@@ -8589,6 +8466,7 @@ async function obslugaListyCzesci(event) {
         pulpitWeeklyContainer.hidden = !showWeek;
         kalendarzPodsumowanieDiv.hidden = showWeek;
         pulpitMonthLabel.hidden = showWeek;
+        document.getElementById('week-caption').hidden = !showWeek;
         pulpitPeriodSwitch.querySelectorAll('button').forEach((item) => {
             item.setAttribute('aria-pressed', String(item === button));
         });
@@ -8662,16 +8540,7 @@ async function obslugaListyCzesci(event) {
     }
 
     if (miesiacSummaryInput) {
-        miesiacSummaryInput.addEventListener('change', () => {
-            getSelectedMonth();
-            wyswietlZlecenia();
-            obliczIPokazPodsumowanieFinansowe();
-            const { y, m } = ymFromMonthInput();
-            const hostP = document.getElementById('fh3m-pulpit');
-            if (hostP) renderFH3M(hostP, y, m);
-            const hostZ = document.getElementById('fh3m-zlecenia');
-            if (hostZ) renderFH3M(hostZ, y, m);
-        });
+        miesiacSummaryInput.addEventListener('change', wyswietlZlecenia);
     }
     const exportZleceniaBtn = document.getElementById('export-zlecenia-btn');
     if (exportZleceniaBtn && miesiacSummaryInput) {
@@ -8942,8 +8811,8 @@ async function obslugaListyCzesci(event) {
         const openModalItem = [...trackedModals].reverse().find((modal) => modal && modal.style.display === 'block');
         if (openModalItem === notesModal) {
             closeNoteEditor();
-        } else if (openModalItem === detailsZlecenieModal && returnToMachineHistory) {
-            detailsZlecenieCloseButton?.click();
+        } else if (openModalItem === detailsZlecenieModal || openModalItem === machineHistoryModal) {
+            closeService(openModalItem);
         } else if (openModalItem) {
             hideModal(openModalItem);
         }
@@ -9375,25 +9244,23 @@ async function obslugaListyCzesci(event) {
 
     if (clientDeleteBtn) clientDeleteBtn.addEventListener('click', usunKlienta);
     if (machineDeleteBtn) machineDeleteBtn.addEventListener('click', usunMaszyne);
-    if (detailsZlecenieCloseButton && detailsZlecenieModal) {
-        detailsZlecenieCloseButton.onclick = () => {
-            hideModal(detailsZlecenieModal);
-            if (returnToMachineHistory && machineHistoryModal) {
-                openModal(machineHistoryModal);
-                requestAnimationFrame(() => {
-                    const content = machineHistoryModal.querySelector('.modal-content');
-                    if (content) content.scrollTop = machineHistoryScrollTop;
-                });
+    detailsZlecenieCloseButton.onclick=()=>closeService(detailsZlecenieModal);
+    machineHistoryCloseButton.onclick=()=>closeService(machineHistoryModal);
+    for(const modal of [machineHistoryModal,detailsZlecenieModal]){
+        modal.addEventListener('keydown',event=>{
+            if(event.key!=='Tab')return;
+            const controls=[...modal.querySelectorAll('button,input,select,summary')].filter(el=>!el.disabled && el.getClientRects().length);
+            const first=controls[0],last=controls.at(-1);
+            if(event.target===(event.shiftKey?first:last)){
+                event.preventDefault();
+                (event.shiftKey?last:first).focus();
             }
-            returnToMachineHistory = false;
-        };
+        });
     }
     if (editZlecenieCloseButton && editZlecenieModal) {
         editZlecenieCloseButton.onclick = () => { hideModal(editZlecenieModal); };
     }
-    if (machineHistoryCloseButton && machineHistoryModal) {
-        machineHistoryCloseButton.onclick = () => { returnToMachineHistory = false; hideModal(machineHistoryModal); };
-    }
+
 
     [clientDrawer, machineDrawer, oilToolsDrawer].forEach((drawer) => {
         drawer?.querySelectorAll('[data-drawer-close]').forEach(btn => {
@@ -9475,6 +9342,7 @@ async function obslugaListyCzesci(event) {
         });
         notesListContainer.addEventListener('keydown', (event) => {
             if (event.key !== 'Enter' && event.key !== ' ') return;
+            if(event.target.closest('[data-pin]'))return;
             const noteCard = event.target.closest('[data-note-id]');
             if (!noteCard) return;
             event.preventDefault();
@@ -9531,7 +9399,7 @@ async function obslugaListyCzesci(event) {
             notesEditorContent.focus();
             if (cmd === 'createLink') {
                 const url = window.prompt('Podaj URL');
-                if (url) document.execCommand('createLink', false, url);
+                if (/^(https?:|mailto:)/i.test(url || '')) document.execCommand('createLink', false, url);
             } else if (cmd === 'h1' || cmd === 'h2') {
                 document.execCommand('formatBlock', false, cmd.toUpperCase());
             } else if (cmd === 'task') {

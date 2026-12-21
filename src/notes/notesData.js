@@ -100,5 +100,6 @@ export const createNotesDataLayer = (db) => {
     return docs.flatMap((snap) => snap.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() })));
   };
 
-  return { createNote, updateNote, deleteNote, listNotes, listOrdersByIds };
+  const setPinned = (id, pinned) => updateDoc(doc(db, NOTES_COLLECTION, id), { pinned });
+  return { setPinned, createNote, updateNote, deleteNote, listNotes, listOrdersByIds };
 };

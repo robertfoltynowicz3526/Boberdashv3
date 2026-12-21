@@ -16,7 +16,7 @@ export function mountPlanner({ status, preview, save, remove, year }) {
   let selection, editing, cursor, anchor, range, version = 0;
   let saving = false;
 
-  function open(plan = null, day = '') {
+  function open(plan = null, day = '', preselect = true) {
     editing = plan;
     selection = plan ? planDates(plan, status) : new Map();
     const today = new Date();
@@ -25,7 +25,7 @@ export function mountPlanner({ status, preview, save, remove, year }) {
     cursor.setDate(1);
     range = !plan;
     anchor = null;
-    if (day && !plan && canPlan(day, status)) {
+    if (preselect && day && !plan && canPlan(day, status)) {
       selection.set(day, 1);
       anchor = day;
     }

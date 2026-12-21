@@ -14,6 +14,7 @@
     <link rel='stylesheet' href='/src/styles.css'>
     <link rel='stylesheet' href='/src/styles/desktop-only.css'>
     <link rel='stylesheet' href='/src/styles/jd-serwis.css'>
+    <link rel='stylesheet' href='/src/styles/service.css'>
     <script type='module' src='/src/main.js' defer></script>
   </head>
   <body class="app-locked" data-theme="jd-serwis">
@@ -60,17 +61,31 @@
                 <h2>Pulpit</h2>
                 <nav id="pulpit-quick-actions" class="pulpit-dashboard-shortcuts" aria-label="Szybkie akcje"></nav>
             </div>
-            <div class="pulpit-dashboard-body">
-                <div class="pulpit-dashboard-column">
-                    <section class="pulpit-dashboard-panel" aria-labelledby="pulpit-active-orders-title">
-                        <div class="pulpit-stats-header">
-                            <h3 id="pulpit-active-orders-title">Aktywne zlecenia</h3>
-                            <a id="pulpit-all-active-orders" href="#zlecenia">Wszystkie aktywne</a>
-                        </div>
-                        <ul id="pulpit-active-orders" class="pulpit-dashboard-list"></ul>
-                        <p id="pulpit-active-orders-empty" class="pulpit-dashboard-empty" hidden>Brak aktywnych zleceń</p>
-                    </section>
-                    <section class="pulpit-activity pulpit-dashboard-activity" aria-label="Ostatnie działania">
+            <section class="svc-card svc-overview">
+              <div><div id="pulpit-month-label"><div class="svc-period"><button data-shift="-1" aria-label="Poprzedni miesiąc">‹</button><button data-pick="dash-month" aria-haspopup="dialog"></button><button data-shift="1" aria-label="Następny miesiąc">›</button><input type="month" id="dash-month" hidden></div></div>
+              <strong id="week-caption" hidden>Bieżący tydzień</strong>                            <div class="pulpit-period-switch" role="group" aria-label="Okres statystyk">
+                                <button type="button" data-pulpit-period="week" aria-pressed="false" aria-controls="pulpit-weekly-preview">Tydzień</button>
+                                <button type="button" data-pulpit-period="month" aria-pressed="true" aria-controls="kalendarz-podsumowanie">Miesiąc</button>
+                            </div>
+</div>
+              <div id="pulpit-weekly-preview" class="svc-time" hidden></div>
+              <div id="kalendarz-podsumowanie" class="svc-time"></div>
+            </section>
+            <div class="svc-columns">
+              <div class="svc-stack">
+                <section class="svc-card">
+                  <div class="svc-head"><h3>Zlecenia</h3><a id="pulpit-all-active-orders" href="#zlecenia">Wszystkie →</a></div>
+                  <div class="svc-tabs"><button data-orders="active"></button><button data-orders="closed">Ostatnio zakończone</button></div>
+                  <ul id="pulpit-active-orders"></ul>
+                  <p id="pulpit-active-orders-empty" hidden>Brak zleceń</p>
+                </section>
+                <section class="svc-card">
+                  <div class="svc-head"><h3><span data-icon="pin"></span> Przypięte notatki</h3><button id="dash-add-note">+ Dodaj</button></div>
+                  <div id="dash-pins"></div>
+                </section>
+                <div class="svc-pair">
+                  <section class="svc-card svc-leave"><span data-icon="calendar"></span><div><h3>Urlop</h3><span id="dash-balance"></span></div><button id="dash-plan">Zaplanuj</button></section>
+                                      <section class="svc-card svc-activity" aria-label="Ostatnie działania">
                         <div class="pulpit-stats-header">
                             <h3 id="pulpit-activity-title">Ostatnie działania</h3>
                             <span id="pulpit-activity-empty" hidden>Brak wpisów</span>
@@ -80,29 +95,17 @@
                             <ul id="pulpit-activity-list" class="activity-list"></ul>
                         </div>
                     </section>
-                    <section class="pulpit-dashboard-trend" aria-labelledby="pulpit-trend-title">
-                        <h3 id="pulpit-trend-title">Wyfakturowane · ostatnie 3 miesiące</h3>
-                        <div class="metrics-chart" id="fh3m-pulpit"></div>
-                    </section>
+
                 </div>
-                <div class="pulpit-dashboard-column">
-                    <section class="pulpit-dashboard-missing" aria-label="Braki ewidencji w tym tygodniu">
-                        <button type="button" class="weekly-missing" data-weekly-missing disabled>Ładowanie ewidencji…</button>
-                        <p>Ten tydzień</p>
-                        <div id="unfinished-button-slot" class="pulpit-actions"></div>
-                    </section>
-                    <section class="pulpit-dashboard-stats" aria-label="Statystyki czasu">
-                        <div class="pulpit-stats-header">
-                            <h3>Statystyki <span id="pulpit-month-label"></span></h3>
-                            <div class="pulpit-period-switch" role="group" aria-label="Okres statystyk">
-                                <button type="button" data-pulpit-period="week" aria-pressed="false" aria-controls="pulpit-weekly-preview">Tydzień</button>
-                                <button type="button" data-pulpit-period="month" aria-pressed="true" aria-controls="kalendarz-podsumowanie">Miesiąc</button>
-                            </div>
-                        </div>
-                        <div id="pulpit-weekly-preview" aria-label="Statystyki tygodnia" hidden></div>
-                        <div id="kalendarz-podsumowanie" aria-label="Statystyki miesiąca"></div>
-                    </section>
-                </div>
+              </div>
+              <div class="svc-stack">
+                <section class="svc-card">
+                  <div id="unfinished-button-slot"></div><div id="svc-tasks"></div>
+                  <button type="button" class="weekly-missing" data-weekly-missing disabled>Ładowanie ewidencji…</button>
+                </section>
+                <section class="svc-card"><div class="svc-head"><h3>Premia kwartalna</h3><button id="dash-quarter">Szczegóły →</button></div><div id="svc-progress"></div></section>
+                <section class="svc-card svc-chart" id="fh3m-pulpit"></section>
+              </div>
             </div>
         </div>
         <div id="notatnik" class="tab-content page-wide">
@@ -285,16 +288,12 @@
                         <div id="aktywne-zlecenia-lista"></div>
                     </div>
                     <div class="table-section orders-finished">
-                        <h3 id="zakonczone-zlecenia-header" class="collapsible-header">
-                            Zakończone zlecenia <span class="arrow">▼</span>
-                        </h3>
+                        <div class="svc-order-head">
+                            <h3 id="zakonczone-zlecenia-header" class="collapsible-header">Zakończone zlecenia <span class="arrow">▼</span></h3>
+                            <div class="svc-order-tools"><div class="svc-period"><button data-shift="-1" aria-label="Poprzedni miesiąc">‹</button><button data-pick="miesiac-summary" aria-haspopup="dialog"></button><button data-shift="1" aria-label="Następny miesiąc">›</button><input type="month" id="miesiac-summary" hidden></div><button id="export-zlecenia-btn"><span data-icon="download"></span> Eksportuj</button></div>
+                        </div>
                         <div id="zakonczone-zlecenia-content" class="collapsible-content">
-                            <div class="summary-controls">
-                                <label for="miesiac-summary">Podsumowanie dla miesiąca:</label>
-                                <input type="month" id="miesiac-summary">
-                                <button id="export-zlecenia-btn" class="btn-edit">Eksportuj</button>
-                            </div>
-                            <div id="summary-container" class="orders-summary summary-container-subtle summary-total"></div>
+                            <div id="summary-container" class="svc-columns"></div>
                             <div id="closed-orders" class="closed-orders section-scroll scroll-y">
                                 <div id="ukonczone-zlecenia-lista"></div>
                             </div>
@@ -967,33 +966,22 @@
     </div>
     <div id="details-zlecenie-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="details-zlecenie-title">
         <div class="modal-content modal-content-large">
-            <span class="close-button">&times;</span>
+            <button type="button" class="close-button" aria-label="Zamknij">×</button>
             <div class="order-detail-heading">
                 <h2 id="details-zlecenie-title">Szczegóły zlecenia</h2>
                 <span id="details-zlecenie-status" class="order-detail-status"></span>
             </div>
-            <div class="zlecenie-details-container">
-                <dl id="details-zlecenie-info" class="order-detail-fields"></dl>
-                <section class="order-detail-section">
-                    <h3>Rozliczenie</h3>
-                    <dl id="details-zlecenie-billing" class="order-detail-fields"></dl>
-                </section>
-                <section class="order-detail-section">
-                    <h3>Przebieg naprawy</h3>
-                    <dl id="details-zlecenie-repair" class="order-detail-fields order-detail-fields--repair"></dl>
-                </section>
-                <section class="order-detail-section">
-                    <h3>Notatki</h3>
-                    <div id="details-order-notes"></div>
-                </section>
-                <section class="order-detail-section">
-                    <div class="details-collapsible-header">
-                        <h3 id="details-zlecenie-historia-title">Historia zlecenia (0)</h3>
-                        <button id="details-zlecenie-historia-toggle" type="button" class="details-collapsible-toggle" aria-controls="details-zlecenie-historia" aria-expanded="false">Pokaż</button>
-                    </div>
-                    <div id="details-zlecenie-historia" class="details-collapsible-content" hidden></div>
-                </section>
+            <div class="svc-identity"><div id="svc-machine"></div><dl id="details-zlecenie-info" class="svc-fields"></dl></div>
+            <section class="svc-bill"><h3 id="billing-title">Rozliczenie</h3>
+              <dl id="details-zlecenie-billing" class="svc-fields"></dl></section>
+            <div class="svc-tabs">
+              <button data-detail="repair">Naprawa</button><button data-detail="notes">Notatki</button>
+              <button data-detail="history" id="details-zlecenie-historia-title">Historia</button>
             </div>
+            <dl data-page="repair" id="details-zlecenie-repair" class="svc-fields"></dl>
+            <div data-page="notes" id="details-order-notes" hidden></div>
+            <div data-page="history" id="details-zlecenie-historia" hidden></div>
+            <button id="to-machine"><span data-icon="tractor"></span> Historia maszyny →</button>
         </div>
     </div>
     <div id="edit-zlecenie-modal" class="modal">
@@ -1133,7 +1121,7 @@
                     <p class="eyebrow">Podgląd notatki</p>
                     <h2 id="notes-preview-title">Notatka</h2>
                 </div>
-                <span id="notes-preview-pin" class="status-chip" hidden>📌 Przypięta</span>
+                <span id="notes-preview-pin" class="status-chip" hidden>Przypięta</span>
             </div>
             <div class="note-preview-meta">
                 <span id="notes-preview-date">—</span>
@@ -1146,9 +1134,9 @@
             </div>
         </div>
     </div>
-    <div id="machine-history-modal" class="modal">
+    <div id="machine-history-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="machine-history-title">
         <div class="modal-content modal-content-large">
-             <span class="close-button">&times;</span>
+             <button type="button" class="close-button" aria-label="Zamknij">×</button>
              <h2 id="machine-history-title">Historia Serwisowa Maszyny</h2>
              <div id="machine-history-list"></div>
         </div>

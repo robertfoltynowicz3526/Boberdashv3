@@ -1,3 +1,4 @@
+import {pinButton} from '../components/ui.js';
 const esc = (value = '') => String(value)
   .replaceAll('&', '&amp;')
   .replaceAll('<', '&lt;')
@@ -12,9 +13,9 @@ export const renderNotesListView = ({ host, model, selectedNoteId }) => {
     return;
   }
   host.innerHTML = model.results.map((note) => `
-    <article class="noteCard ${selectedNoteId === note.id ? 'is-active' : ''}" style="--note-accent:${esc(note.color || 'rgba(54, 124, 43, 0.45)')}" data-note-id="${note.id}" role="button" tabindex="0" aria-label="Otwórz notatkę: ${esc(note.title || '(bez tytułu)')}">
+    <article class="noteCard ${selectedNoteId === note.id ? 'is-active' : ''}" style="--note-accent:${esc(note.color || 'rgba(54, 124, 43, 0.45)')}" data-note-id="${esc(note.id)}" role="button" tabindex="0" aria-label="Otwórz notatkę: ${esc(note.title || '(bez tytułu)')}">
       <header class="noteCard__header">
-        <div class="noteCard__titleRow"><strong class="noteCard__title">${esc(note.title || '(bez tytułu)')}</strong>${note.pinned ? '<span class="noteCard__pin">📌</span>' : ''}</div>
+        <div class="noteCard__titleRow"><strong class="noteCard__title">${esc(note.title || '(bez tytułu)')}</strong>${pinButton(note)}</div>
         <p class="noteCard__meta"><span class="noteCard__metaLabel">Powiązanie:</span> ${esc(note.relationLabel || (note.linkType === 'order' ? note.orderLabel : 'Wolna'))}</p>
       </header>
       <p class="notePreview">${esc(note.preview || "")}</p>
@@ -30,3 +31,28 @@ const fmt = (v) => {
 };
 
 export const buildNoteTxt = (note, orderLabel = '') => `Tytuł: ${note.title || '(bez tytułu)'}\nUtworzono: ${fmt(note.createdAt)}\nZaktualizowano: ${fmt(note.updatedAt)}\nPowiązanie: ${note.linkType === 'order' ? `${orderLabel || note.orderLabel || note.linkedOrderId || ''}` : 'Wolna'}\n---\n${note.contentText || ''}`;
+
+// Preserve the editor's formatting without importing event handlers or embedded content.
+export function noteFragment(note) {
+  const fragment = document.createDocumentFragment();
+  if (!note.contentHtml) {
+    fragment.append(note.contentText || '');
+    return fragment;
+  }
+  const template = document.createElement('template');
+  template.innerHTML = note.contentHtml;
+  const allowed = new Set('A B STRONG EM I U S STRIKE UL OL LI BR P DIV H1 H2 CODE PRE BLOCKQUOTE'.split(' '));
+  function copy(parent, source) {
+    for (const child of source.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) parent.append(child.data);
+      else if (allowed.has(child.nodeName)) {
+        const node = document.createElement(child.nodeName);
+        if (child.nodeName === 'A' && /^(https?:|mailto:)/i.test(child.getAttribute('href') || '')) node.href = child.getAttribute('href');
+        copy(node, child);
+        parent.append(node);
+      } else if (child.nodeName !== 'SCRIPT' && child.nodeName !== 'STYLE') copy(parent, child);
+    }
+  }
+  copy(fragment, template.content);
+  return fragment;
+}

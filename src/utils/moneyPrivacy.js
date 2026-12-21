@@ -26,7 +26,7 @@ export const setMoneyHidden = (hidden) => {
 export const formatMoney = (value, { locale = false } = {}) => {
   const amount = Number(value) || 0;
   const formatted = locale
-    ? new Intl.NumberFormat('pl-PL', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount)
+    ? new Intl.NumberFormat('pl-PL', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: 'always' }).format(amount)
     : amount.toFixed(2);
   const visibleText = `${formatted} zł`;
   const text = isMoneyHidden() ? MONEY_MASK : visibleText;
@@ -43,7 +43,7 @@ export const refreshMoneyVisibility = (root = document) => {
     const amount = Number(node.dataset.moneyValue) || 0;
     const locale = node.dataset.moneyLocale === 'true';
     const formatted = locale
-      ? new Intl.NumberFormat('pl-PL', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount)
+      ? new Intl.NumberFormat('pl-PL', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: 'always' }).format(amount)
       : amount.toFixed(2);
     node.textContent = `${formatted} zł`;
   });
